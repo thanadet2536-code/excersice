@@ -1,6 +1,7 @@
 import { BLOCKS, EQUIP_LABEL, WEEK_PLAN, WALK, exerciseById } from "./data.ts";
 import type { BlockId, Exercise, Range, TempoPhase } from "./data.ts";
 
+export type CoachPersona = "warm_male" | "warm_female" | "concise";
 export interface Profile {
   equipment: { dumbbell: boolean; band: boolean };
   pullChoice: "auto" | "band" | "row" | "both";
@@ -12,6 +13,8 @@ export interface Profile {
   settings: {
     tts: boolean; ttsRate: number; sfx: boolean; haptics: boolean;
     prepSec: number; quickDefault: boolean; keepAwakeOnWalk?: boolean;
+    coachPersona?: CoachPersona; voiceId?: string | null;
+    voiceCountdown?: boolean; playInSilentMode?: boolean;
   };
 }
 export interface SessionLog {
@@ -45,6 +48,8 @@ export function defaultProfile(now = new Date()): Profile {
     settings: {
       tts: true, ttsRate: 1, sfx: true, haptics: true,
       prepSec: 10, quickDefault: false, keepAwakeOnWalk: true,
+      coachPersona: "warm_male", voiceId: null,
+      voiceCountdown: true, playInSilentMode: true,
     },
   };
 }
@@ -188,15 +193,239 @@ export function formatTempoSummary(tempo?: TempoPhase[]): string | null {
 export function toSpeech(text: string): string {
   return text
     .replace(/\([^)]*\)/g, "")
+    .replace(/·/g, ", ")
+    .replace(/(\d+)\s*%/g, "$1 เปอร์เซ็นต์")
+    .replace(/\bZone\s*2\b/gi, "โซน 2")
+    .replace(/\bAPT\b/g, "เอพีที")
     .replace(/(\d+)\s*[–-]\s*(\d+)/g, "$1 ถึง $2")
+    .replace(/–/g, " ")
     .replace(/°/g, " องศา")
     .replace(/~/g, "ประมาณ ")
     .replace(/\+/g, " กับ ")
     .replace(/\//g, " หรือ ")
     .replace(/ซม\./g, "เซนติเมตร")
     .replace(/(\d+)\s*วิ(?![ก-ฮ])/g, "$1 วินาที")
+    .replace(/\s+([,])/g, "$1")
+    .replace(/,\s*,+/g, ",")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function coachPersonaConfig(persona?: CoachPersona): {
+  id: CoachPersona;
+  label: string;
+  suffix: string;
+  naSuffix: string;
+  pitch: number;
+  description: string;
+} {
+  switch (persona) {
+    case "warm_female":
+      return {
+        id: "warm_female",
+        label: "โค้ชหญิง (ค่ะ)",
+        suffix: "ค่ะ",
+        naSuffix: "นะคะ",
+        pitch: 1.04,
+        description: "น้ำเสียงสดใส ชัดเจน เป็นธรรมชาติ",
+      };
+    case "concise":
+      return {
+        id: "concise",
+        label: "กระชับ",
+        suffix: "",
+        naSuffix: "",
+        pitch: 1.0,
+        description: "พูดสั้น ชัด เน้นคิวสำคัญ ไม่เยิ่นเย้อ",
+      };
+    default:
+      return {
+        id: "warm_male",
+        label: "โค้ชชาย (ครับ)",
+        suffix: "ครับ",
+        naSuffix: "นะครับ",
+        pitch: 0.94,
+        description: "น้ำเสียงอบอุ่น เป็นกันเอง คอยให้กำลังใจ",
+      };
+  }
+}
+
+export function pickBestThaiVoice<T extends { identifier: string; language: string; quality?: string }>(
+  voices: T[],
+  preferredId?: string | null,
+): T | null {
+  const thai = voices.filter((v) => /^th/i.test(v.language));
+  if (thai.length === 0) return null;
+  if (preferredId) {
+    const match = thai.find((v) => v.identifier === preferredId);
+    if (match) return match;
+  }
+  const enhanced = thai.find((v) => v.quality === "Enhanced");
+  return enhanced ?? thai[0];
+}
+
+export function buildPrepSpeech(opts: {
+  ex: Exercise;
+  profile: Profile;
+  blockTitle?: string;
+  isFirst: boolean;
+  totalSets: number;
+  targetValue: number;
+}): string {
+  const cfg = coachPersonaConfig(opts.profile.settings.coachPersona);
+  const setup = resolveText(opts.ex.setup_cue, opts.profile);
+  const blockPart = opts.blockTitle ? `เข้าสู่หมวด${opts.blockTitle}, ` : "";
+  if (cfg.id === "concise") {
+    return `${blockPart}ท่าต่อไป ${opts.ex.nameTh}, ${setup}`;
+  }
+  const lead = opts.isFirst
+    ? `พร้อม${cfg.naSuffix}, เริ่ม${opts.blockTitle ? `หมวด${opts.blockTitle} ` : ""}ท่าแรก ${opts.ex.nameTh}`
+    : `${blockPart}ท่าต่อไป ${opts.ex.nameTh}`;
+  const targetPart = opts.isFirst
+    ? opts.ex.mode === "hold"
+      ? `, ทำ ${opts.totalSets} เซต ${opts.ex.sides === "each" ? "ข้างละ " : "ค้าง "}${opts.targetValue} วินาที`
+      : `, ทำ ${opts.totalSets} เซต เซตละ ${opts.targetValue} ครั้ง`
+    : "";
+  return `${lead}${targetPart}, ${setup}`;
+}
+
+export function buildWorkStartSpeech(opts: {
+  ex: Exercise;
+  profile: Profile;
+  set: number;
+  totalSets: number;
+  sideLabel?: string;
+  mode: "hold" | "reps";
+  targetValue: number;
+  guided: boolean;
+}): string {
+  const cfg = coachPersonaConfig(opts.profile.settings.coachPersona);
+  const audioCue = resolveText(opts.ex.audio_cue, opts.profile);
+  const sidePart = opts.sideLabel ? ` ${opts.sideLabel}` : "";
+  if (cfg.id === "concise") {
+    return `เซต ${opts.set} จาก ${opts.totalSets}${sidePart}, ${audioCue}`;
+  }
+  const modePhrase =
+    opts.mode === "hold"
+      ? `ค้างไว้ ${opts.targetValue} วินาที`
+      : opts.guided
+        ? `ทำตามจังหวะ ${opts.targetValue} ครั้ง`
+        : `ทำ ${opts.targetValue} ครั้ง`;
+  return `เริ่มเลย${cfg.suffix} เซตที่ ${opts.set} จาก ${opts.totalSets}${sidePart} ${modePhrase}, ${audioCue}`;
+}
+
+export function buildHoldMilestoneSpeech(opts: {
+  ex: Exercise;
+  profile: Profile;
+  kind: "half" | "ten_sec";
+}): string {
+  const cfg = coachPersonaConfig(opts.profile.settings.coachPersona);
+  if (opts.kind === "half") {
+    return cfg.id === "concise"
+      ? `ครึ่งทางแล้ว ${opts.ex.target_feel}`
+      : `ครึ่งทางแล้ว ดีมาก${cfg.suffix} โฟกัสที่ ${opts.ex.target_feel}`;
+  }
+  return cfg.id === "concise"
+    ? "อีก 10 วินาที"
+    : `อีก 10 วินาที สู้ต่ออีกนิด${cfg.suffix}`;
+}
+
+export function buildSwitchSpeech(opts: { nextSideLabel?: string; profile: Profile }): string {
+  const cfg = coachPersonaConfig(opts.profile.settings.coachPersona);
+  const sidePart = opts.nextSideLabel ? ` เตรียม${opts.nextSideLabel}` : "";
+  if (cfg.id === "concise") {
+    return `สลับข้าง${sidePart}`;
+  }
+  return `สลับข้าง${cfg.suffix}${sidePart}`;
+}
+
+export function buildRestSpeech(opts: { sec: number; nextLabel?: string; profile: Profile }): string {
+  const cfg = coachPersonaConfig(opts.profile.settings.coachPersona);
+  const nextPart = opts.nextLabel ? `, ต่อไป ${opts.nextLabel}` : "";
+  if (cfg.id === "concise") {
+    return `พัก ${opts.sec} วินาที${nextPart}`;
+  }
+  return `พักหายใจ ${opts.sec} วินาที${cfg.suffix}${nextPart}`;
+}
+
+export function buildCountdownSpeech(sec: number): string | null {
+  if (sec === 3) return "สาม";
+  if (sec === 2) return "สอง";
+  if (sec === 1) return "หนึ่ง";
+  return null;
+}
+
+export function buildFinishWorkoutSpeech(profile: Profile): string {
+  const cfg = coachPersonaConfig(profile.settings.coachPersona);
+  if (cfg.id === "concise") return "จบการฝึกแล้ว เยี่ยมมาก";
+  return `เยี่ยมมากเลย${cfg.suffix} จบการฝึกวันนี้เรียบร้อยแล้ว อย่าลืมจิบน้ำและกดบันทึกผลด้วย${cfg.naSuffix}`;
+}
+
+export function buildDetailFullNarration(ex: Exercise, profile: Profile, week: number): string {
+  const cfg = coachPersonaConfig(profile.settings.coachPersona);
+  const sets = resolveRange(ex.sets, profile, week);
+  const sidePrefix = ex.sides === "each" ? "ข้างละ " : "";
+  const target = ex.mode === "hold"
+    ? `ทำ ${sets} เซต ${sidePrefix}ค้าง ${resolveRange(ex.holdSec ?? 30, profile, week)} วินาที`
+    : `ทำ ${sets} เซต ${sidePrefix}เซตละ ${resolveRange(ex.reps ?? 10, profile, week)} ครั้ง`;
+  const setup = resolveText(ex.setup_cue, profile);
+  const stepsText = ex.steps
+    .map((st, i) => `ขั้นที่ ${i + 1}, ${resolveText(st, profile)}`)
+    .join(", ");
+  const closing = cfg.id === "concise" ? "" : ` พร้อมแล้วกดลองท่านี้ได้เลย${cfg.suffix}`;
+  return [
+    `ท่า ${ex.nameTh}`,
+    target,
+    `ท่าเริ่มต้น, ${setup}`,
+    `วิธีทำ, ${stepsText}`,
+    `จุดที่ควรรู้สึก, ${ex.target_feel}`,
+    `ข้อควรระวัง, ${ex.red_flag}${closing}`,
+  ].join(", ");
+}
+
+export function buildWalkLockSpeech(index: number, total: number, text: string, profile: Profile): string {
+  const cfg = coachPersonaConfig(profile.settings.coachPersona);
+  if (cfg.id === "concise") return `ข้อที่ ${index + 1}, ${text}`;
+  const intro = index === 0 ? `ก่อนออกเดิน มาจัดท่าล็อกความสูงกัน${cfg.naSuffix}, ` : "";
+  return `${intro}ข้อที่ ${index + 1} จาก ${total}, ${text}`;
+}
+
+export function buildWalkMilestoneSpeech(
+  kind: "start" | "half" | "five_min" | "one_min" | "done",
+  opts: { targetMin: number; cue?: string; profile: Profile },
+): string {
+  const cfg = coachPersonaConfig(opts.profile.settings.coachPersona);
+  const cuePart = opts.cue ? `, ${opts.cue}` : "";
+  switch (kind) {
+    case "start":
+      return cfg.id === "concise"
+        ? `เริ่มเดิน ${opts.targetMin} นาที${cuePart}`
+        : `เริ่มเดินเร็วโซน 2 เป้าหมาย ${opts.targetMin} นาที${cfg.suffix}${cuePart}`;
+    case "half":
+      return cfg.id === "concise"
+        ? "ครึ่งทางแล้ว"
+        : `ครึ่งทางแล้ว เก่งมาก${cfg.suffix} รักษาจังหวะไว้${cfg.naSuffix}`;
+    case "five_min":
+      return cfg.id === "concise"
+        ? "เหลืออีก 5 นาที"
+        : `เหลืออีก 5 นาที สู้ต่ออีกนิด${cfg.suffix}`;
+    case "one_min":
+      return cfg.id === "concise"
+        ? "อีก 1 นาที"
+        : `อีก 1 นาทีสุดท้ายแล้ว${cfg.suffix}`;
+    case "done":
+      return cfg.id === "concise"
+        ? "ครบเวลาแล้ว เดินช้าลง 2 ถึง 3 นาทีเพื่อคูลดาวน์"
+        : `ครบเวลาแล้ว เก่งมากเลย${cfg.suffix} เดินช้าลง 2 ถึง 3 นาทีเพื่อคูลดาวน์${cfg.naSuffix}`;
+  }
+}
+
+export function buildVoiceSampleSpeech(profile: Profile): string {
+  const cfg = coachPersonaConfig(profile.settings.coachPersona);
+  if (cfg.id === "concise") {
+    return "ทดสอบเสียงโค้ช ยืดกระหม่อม เก็บคาง กดไหล่ สาม สอง หนึ่ง เริ่ม";
+  }
+  return `สวัสดี${cfg.suffix} พร้อมพาคุณฝึกท่าทางแล้ว${cfg.naSuffix} ยืดกระหม่อม เก็บคาง กดไหล่ แขม่วพุงเบา ๆ 20% สาม สอง หนึ่ง เริ่มเลย`;
 }
 export function nextWalkTarget(profile: Profile, logs: SessionLog[], week: number): Profile {
   if (week <= profile.lastProgressedWeek) return profile;
