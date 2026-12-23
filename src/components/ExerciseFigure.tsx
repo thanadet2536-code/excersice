@@ -37,15 +37,24 @@ function PrimView({ prim }: { prim: Prim }) {
       return (
         <Line
           x1={prim.x1} y1={prim.y1} x2={prim.x2} y2={prim.y2}
-          stroke={prim.stroke} strokeWidth={prim.w} strokeLinecap="round"
+          stroke={prim.stroke} strokeWidth={prim.w}
+          strokeLinecap={prim.cap ?? "round"}
           strokeDasharray={prim.dash} opacity={prim.opacity}
         />
       );
     case "circle":
-      return <Circle cx={prim.cx} cy={prim.cy} r={prim.r} fill={prim.fill} opacity={prim.opacity} />;
+      return (
+        <Circle
+          cx={prim.cx} cy={prim.cy} r={prim.r} fill={prim.fill}
+          stroke={prim.stroke} strokeWidth={prim.sw} opacity={prim.opacity}
+        />
+      );
     case "ellipse":
       return (
-        <Ellipse cx={prim.cx} cy={prim.cy} rx={prim.rx} ry={prim.ry} fill={prim.fill} opacity={prim.opacity} />
+        <Ellipse
+          cx={prim.cx} cy={prim.cy} rx={prim.rx} ry={prim.ry} fill={prim.fill}
+          stroke={prim.stroke} strokeWidth={prim.sw} opacity={prim.opacity}
+        />
       );
     case "rect":
       return (
@@ -58,7 +67,8 @@ function PrimView({ prim }: { prim: Prim }) {
       return (
         <Path
           d={prim.d} fill={prim.fill} stroke={prim.stroke} strokeWidth={prim.w}
-          strokeLinecap="round" opacity={prim.opacity}
+          strokeLinecap="round" strokeLinejoin={prim.join ?? "round"}
+          strokeDasharray={prim.dash} opacity={prim.opacity}
         />
       );
   }

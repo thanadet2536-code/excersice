@@ -678,11 +678,7 @@ function ExerciseRow({
       <View style={{ flex: 1 }}>
         <View style={s.exTitleLine}>
           <Text style={s.exName} numberOfLines={2}>{ex.nameTh}</Text>
-          <View style={s.card}>
-          <ExerciseFigure exerciseId={ex.id} colors={C} height={236} showControls />
-        </View>
-
-        {painCount >= 2 && (
+          {painCount >= 2 && (
             <Ionicons name="warning" size={16} color={C.red} style={{ marginTop: 3 }} />
           )}
         </View>
@@ -1026,6 +1022,10 @@ function Detail({
               <Text style={s.detailTempoText}>จังหวะ: {tempoSummary}</Text>
             </View>
           )}
+        </View>
+
+        <View style={s.card}>
+          <ExerciseFigure exerciseId={ex.id} colors={C} height={224} showControls />
         </View>
 
         {painCount >= 2 && (

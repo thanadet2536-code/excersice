@@ -3,30 +3,38 @@
 // it with headless Chrome. Usage:
 //   node --experimental-strip-types scripts/contact-sheet.mjs [out.png]
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { EXERCISES } from "../src/data.ts";
 import { POSES, WALK_ID, phaseAt } from "../src/figure/poses.ts";
 import { buildScene } from "../src/figure/scene.ts";
 
 const outPng = resolve(process.argv[2] ?? "/tmp/posturecoach-svg-contact-sheet.png");
-const chrome =
-  process.env.CHROME_BIN ??
-  `${process.env.HOME}/workspace/.tools/chrome-linux64/chrome`;
+const candidates = [
+  process.env.CHROME_BIN,
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  `${process.env.HOME}/workspace/.tools/chrome-linux64/chrome`,
+].filter(Boolean);
+const chrome = candidates.find((c) => existsSync(c));
+if (!chrome) {
+  throw new Error(`No Chrome/Chromium binary found (checked: ${candidates.join(", ")})`);
+}
 
 function primToSvg(p) {
   const op = p.opacity !== undefined ? ` opacity="${p.opacity.toFixed(3)}"` : "";
   switch (p.k) {
     case "line":
-      return `<line x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}" stroke="${p.stroke}" stroke-width="${p.w}" stroke-linecap="round"${p.dash ? ` stroke-dasharray="${p.dash}"` : ""}${op}/>`;
+      return `<line x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}" stroke="${p.stroke}" stroke-width="${p.w}" stroke-linecap="${p.cap ?? "round"}"${p.dash ? ` stroke-dasharray="${p.dash}"` : ""}${op}/>`;
     case "circle":
-      return `<circle cx="${p.cx}" cy="${p.cy}" r="${p.r}" fill="${p.fill}"${op}/>`;
+      return `<circle cx="${p.cx}" cy="${p.cy}" r="${p.r}" fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${p.sw ?? 1}"` : ""}${op}/>`;
     case "ellipse":
-      return `<ellipse cx="${p.cx}" cy="${p.cy}" rx="${p.rx}" ry="${p.ry}" fill="${p.fill}"${op}/>`;
+      return `<ellipse cx="${p.cx}" cy="${p.cy}" rx="${p.rx}" ry="${p.ry}" fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${p.sw ?? 1}"` : ""}${op}/>`;
     case "rect":
       return `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${p.rx}" fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${p.sw ?? 1}"` : ""}${op}/>`;
     case "path":
-      return `<path d="${p.d}" fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${p.w ?? 1}" stroke-linecap="round"` : ""}${op}/>`;
+      return `<path d="${p.d}" fill="${p.fill}"${p.stroke ? ` stroke="${p.stroke}" stroke-width="${p.w ?? 1}" stroke-linecap="round" stroke-linejoin="${p.join ?? "round"}"` : ""}${p.dash ? ` stroke-dasharray="${p.dash}"` : ""}${op}/>`;
     default:
       return "";
   }
@@ -70,7 +78,6 @@ const html = `<!doctype html><html lang="th"><head><meta charset="utf-8"/>
 const htmlPath = "/tmp/posturecoach-svg-contact-sheet.html";
 writeFileSync(htmlPath, html);
 mkdirSync(dirname(outPng), { recursive: true });
-// 3 cols x 14 rows of 320x240 cells + captions
 execFileSync(chrome, [
   "--headless=new",
   "--no-sandbox",
