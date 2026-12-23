@@ -8,12 +8,17 @@ import {
   Alert, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
+} from "../audio/coachAudio";
 import { RingTimer } from "../components/RingTimer";
 import { exerciseById } from "../data";
 import type { TempoPhase } from "../data";
 import {
-  buildSession, exerciseProgressInSession, formatClock, formatDuration,
-  formatTempoSummary, nextStepPreview, resolveText, todayKey, toSpeech,
+  buildCountdownSpeech, buildFinishWorkoutSpeech, buildHoldMilestoneSpeech,
+  buildPrepSpeech, buildRestSpeech, buildSession, buildSwitchSpeech,
+  buildWorkStartSpeech, exerciseProgressInSession, formatClock, formatDuration,
+  formatTempoSummary, nextStepPreview, resolveRange, resolveText, todayKey,
 } from "../domain";
 import type { Profile, SessionLog, SessionStep } from "../domain";
 import type { AppColors } from "../theme";
@@ -99,6 +104,8 @@ export function LivePlayer({
   const lastCountdownRef = useRef<number | null>(null);
   const prepEndFiredRef = useRef(false);
   const halfFiredRef = useRef(false);
+  const tenSecFiredRef = useRef(false);
+  const restFiveFiredRef = useRef(false);
   const guidedCueKeyRef = useRef("");
   const done = useRef<Set<string>>(new Set());
   const skipped = useRef<Set<string>>(new Set());
@@ -108,13 +115,11 @@ export function LivePlayer({
   finishedRef.current = finished;
   mutedRef.current = muted;
 
-  const speak = (text: string, priority = false) => {
-    if (mutedRef.current) return;
-    if (priority) Speech.stop();
-    Speech.speak(toSpeech(resolveText(text, profile)), {
-      language: "th-TH",
-      rate: profile.settings.ttsRate,
-    });
+  const speak = (text: string, priority = false, ignoreTtsSetting = false) => {
+    speakCoach(text, profile, { priority, muted: mutedRef.current, ignoreTtsSetting });
+  };
+  const beep = (kind: "tick" | "start" | "done") => {
+    playCueSound(kind, profile.settings.sfx);
   };
   const buzz = (kind: "light" | "success" | "warning" = "light") => {
     if (!profile.settings.haptics) return;
@@ -125,6 +130,8 @@ export function LivePlayer({
 
   useEffect(() => {
     let active = true;
+    configureCoachAudioMode(profile.settings.playInSilentMode !== false);
+    getThaiVoices().catch(() => {});
     Speech.getAvailableVoicesAsync()
       .then((voices) => {
         if (!active || !Array.isArray(voices) || voices.length === 0) return;
@@ -134,8 +141,9 @@ export function LivePlayer({
       .catch(() => {});
     return () => {
       active = false;
-      Speech.stop();
+      stopCoachSpeech();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -143,7 +151,7 @@ export function LivePlayer({
       if (nextState !== "active" && !pausedRef.current && !finishedRef.current) {
         pausedAt.current = Date.now();
         setPaused(true);
-        Speech.stop();
+        stopCoachSpeech();
       }
     });
     return () => sub.remove();
@@ -169,6 +177,8 @@ export function LivePlayer({
     lastCountdownRef.current = null;
     prepEndFiredRef.current = false;
     halfFiredRef.current = false;
+    tenSecFiredRef.current = false;
+    restFiveFiredRef.current = false;
     guidedCueKeyRef.current = "";
     setNow(Date.now());
   };
@@ -176,8 +186,9 @@ export function LivePlayer({
   const goTo = (next: number) => {
     if (next >= steps.length) {
       setFinished(true);
-      speak("เยี่ยมมาก จบการฝึกวันนี้", true);
+      beep("done");
       buzz("success");
+      speak(buildFinishWorkoutSpeech(profile), true);
       return;
     }
     setIndex(Math.max(0, next));
@@ -207,14 +218,14 @@ export function LivePlayer({
     } else {
       pausedAt.current = Date.now();
       setPaused(true);
-      Speech.stop();
+      stopCoachSpeech();
     }
   };
 
   const toggleMute = () => {
     setMuted((prev) => {
       const next = !prev;
-      if (next) Speech.stop();
+      if (next) stopCoachSpeech();
       return next;
     });
   };
@@ -227,17 +238,53 @@ export function LivePlayer({
   useEffect(() => {
     if (!step || !ex || finished) return;
     if (step.type === "prep") {
-      speak(`ท่าต่อไป ${ex.nameTh} ${ex.setup_cue}`, true);
+      const totalSets = quick ? 1 : resolveRange(ex.sets, profile, week);
+      const targetValue = ex.mode === "hold"
+        ? resolveRange(ex.holdSec ?? 30, profile, week)
+        : resolveRange(ex.reps ?? 10, profile, week);
+      speak(
+        buildPrepSpeech({
+          ex,
+          profile,
+          blockTitle: step.blockTitle,
+          isFirst: index === 0,
+          totalSets,
+          targetValue,
+        }),
+        true,
+      );
     } else if (step.type === "hold" || step.type === "reps") {
-      const side = step.side !== undefined && ex.sideLabels ? ex.sideLabels[step.side] : "";
-      speak(`เซต ${step.set} จาก ${step.totalSets} ${side} ${ex.audio_cue}`, true);
+      const sideLabel = step.side !== undefined && ex.sideLabels ? ex.sideLabels[step.side] : undefined;
+      beep("start");
       buzz("light");
+      speak(
+        buildWorkStartSpeech({
+          ex,
+          profile,
+          set: step.set,
+          totalSets: step.totalSets,
+          sideLabel,
+          mode: step.type,
+          targetValue: step.type === "hold" ? step.sec : step.reps,
+          guided,
+        }),
+        true,
+      );
     } else if (step.type === "switch") {
-      const nextSide = ex.sideLabels ? ex.sideLabels[1] : "";
-      speak(`สลับข้าง ${nextSide}`, true);
+      const nextSideLabel = ex.sideLabels ? ex.sideLabels[1] : undefined;
+      beep("start");
       buzz("light");
+      speak(buildSwitchSpeech({ nextSideLabel, profile }), true);
     } else if (step.type === "rest") {
-      speak(`พัก ${step.sec} วินาที`, true);
+      const previewInfo = nextStepPreview(steps, index);
+      let nextLabel: string | undefined;
+      if (previewInfo) {
+        const nextEx = exerciseById(previewInfo.exId);
+        nextLabel = previewInfo.kind === "same_exercise" && previewInfo.set
+          ? `เซต ${previewInfo.set}`
+          : nextEx.nameTh;
+      }
+      speak(buildRestSpeech({ sec: step.sec, nextLabel, profile }), true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index]);
@@ -256,13 +303,20 @@ export function LivePlayer({
         guidedCueKeyRef.current = gKey;
         if (info.rep <= 2) {
           if (!(info.rep === 1 && info.phaseIdx === 0)) {
-            speak(info.phase, info.phaseIdx === 0);
+            const altSide =
+              ex.sides === "alternate" && info.phaseIdx === 0 && ex.sideLabels
+                ? `${ex.sideLabels[(info.rep - 1) % 2]}, `
+                : "";
+            speak(`${altSide}${info.phase}`, info.phaseIdx === 0);
+            beep("tick");
             buzz("light");
           }
         } else if (info.phaseIdx === 0) {
-          speak(`ครั้งที่ ${info.rep}`, true);
+          speak(info.rep === step.reps ? "ครั้งสุดท้าย" : `ครั้งที่ ${info.rep}`, true);
+          beep("tick");
           buzz("light");
         } else {
+          beep("tick");
           buzz("light");
         }
       }
@@ -273,7 +327,12 @@ export function LivePlayer({
       const secsLeft = Math.ceil(remainingSec);
       if (remainingSec <= 3.05 && remainingSec > 0 && lastCountdownRef.current !== secsLeft) {
         lastCountdownRef.current = secsLeft;
+        beep("tick");
         buzz("light");
+        if (profile.settings.voiceCountdown !== false) {
+          const word = buildCountdownSpeech(secsLeft);
+          if (word) speak(word, true);
+        }
       }
     }
 
@@ -282,9 +341,19 @@ export function LivePlayer({
       speak(ex.prep_end_cue, true);
     }
 
-    if (step.type === "hold" && step.sec >= 20 && elapsedSec >= step.sec / 2 && elapsedSec < step.sec - 1 && !halfFiredRef.current) {
+    if (step.type === "rest" && step.sec >= 20 && remainingSec <= 5.2 && remainingSec > 3.2 && !restFiveFiredRef.current) {
+      restFiveFiredRef.current = true;
+      speak("เตรียมตัว อีก 5 วินาที", true);
+    }
+
+    if (step.type === "hold" && step.sec >= 20 && elapsedSec >= step.sec / 2 && elapsedSec < step.sec - 11 && !halfFiredRef.current) {
       halfFiredRef.current = true;
-      speak(`ครึ่งทางแล้ว ${ex.target_feel}`);
+      speak(buildHoldMilestoneSpeech({ ex, profile, kind: "half" }));
+    }
+
+    if (step.type === "hold" && step.sec >= 30 && remainingSec <= 10.2 && remainingSec > 3.5 && !tenSecFiredRef.current) {
+      tenSecFiredRef.current = true;
+      speak(buildHoldMilestoneSpeech({ ex, profile, kind: "ten_sec" }), true);
     }
 
     if (durationSec !== Infinity && elapsedSec >= durationSec) {
@@ -485,7 +554,7 @@ export function LivePlayer({
   const confirmExit = () =>
     Alert.alert("จบการฝึกกลางคัน?", "ผลรอบนี้จะไม่ถูกบันทึก", [
       { text: "ฝึกต่อ", style: "cancel" },
-      { text: "ออก", style: "destructive", onPress: () => { Speech.stop(); onExit(); } },
+      { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
     ]);
 
   return (
@@ -613,9 +682,18 @@ export function LivePlayer({
 
         {step.type === "prep" && (
           <View style={[styles.cueCard, { backgroundColor: colors.amberBg, borderColor: colors.amber }]}>
-            <View style={styles.cueHeader}>
-              <Ionicons name="body-outline" size={19} color={colors.amber} />
-              <Text style={[styles.cueTitle, { color: colors.amber }]}>ท่าเริ่มต้น</Text>
+            <View style={styles.cueHeaderBetween}>
+              <View style={styles.cueHeader}>
+                <Ionicons name="body-outline" size={19} color={colors.amber} />
+                <Text style={[styles.cueTitle, { color: colors.amber }]}>ท่าเริ่มต้น</Text>
+              </View>
+              <Pressable
+                onPress={() => speak(`${ex.nameTh}, ${ex.setup_cue}`, true, true)}
+                style={[styles.replayPill, { backgroundColor: colors.card }]}
+              >
+                <Ionicons name="volume-high" size={14} color={colors.amber} />
+                <Text style={[styles.replayText, { color: colors.amber }]}>ฟังซ้ำ</Text>
+              </Pressable>
             </View>
             <Text style={[styles.cueBody, { color: colors.ink }]}>{resolveText(ex.setup_cue, profile)}</Text>
             <View style={styles.prepSteps}>
@@ -634,9 +712,18 @@ export function LivePlayer({
         {(step.type === "hold" || step.type === "reps") && (
           <View style={styles.dualCueWrap}>
             <View style={[styles.cueCardCompact, { backgroundColor: colors.blueBg, borderColor: colors.line }]}>
-              <View style={styles.cueHeader}>
-                <Ionicons name="volume-high-outline" size={18} color={colors.blue} />
-                <Text style={[styles.cueTitle, { color: colors.blue }]}>คิวเสียง</Text>
+              <View style={styles.cueHeaderBetween}>
+                <View style={styles.cueHeader}>
+                  <Ionicons name="volume-high-outline" size={18} color={colors.blue} />
+                  <Text style={[styles.cueTitle, { color: colors.blue }]}>คิวเสียง</Text>
+                </View>
+                <Pressable
+                  onPress={() => speak(ex.audio_cue, true, true)}
+                  style={[styles.replayPill, { backgroundColor: colors.card }]}
+                >
+                  <Ionicons name="volume-high" size={14} color={colors.blue} />
+                  <Text style={[styles.replayText, { color: colors.blue }]}>ฟังซ้ำ</Text>
+                </Pressable>
               </View>
               <Text style={[styles.cueBody, { color: colors.ink }]}>{resolveText(ex.audio_cue, profile)}</Text>
             </View>
@@ -890,6 +977,12 @@ const styles = StyleSheet.create({
   dualCueWrap: { gap: 8, marginTop: 6 },
   cueCardCompact: { borderRadius: 18, borderWidth: 1, padding: 13, gap: 4 },
   cueHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
+  cueHeaderBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  replayPill: {
+    flexDirection: "row", alignItems: "center", gap: 4,
+    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999,
+  },
+  replayText: { fontSize: 12.5, fontWeight: "800" },
   cueTitle: { fontSize: 15, fontWeight: "800" },
   cueBody: { fontSize: 15.5, lineHeight: 23, fontWeight: "500" },
   prepSteps: { gap: 6, marginTop: 4 },

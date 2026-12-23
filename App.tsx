@@ -1,21 +1,25 @@
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Speech from "expo-speech";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View,
 } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
+} from "./src/audio/coachAudio";
+import type { ThaiVoiceInfo } from "./src/audio/coachAudio";
 import { CATEGORIES, DISCLAIMER, EXERCISES, WALK, WEEK_PLAN, exerciseById } from "./src/data";
 import type { BlockId, Category, Exercise } from "./src/data";
 import {
-  buildExportJson, buildSession, dayPlanGroups, defaultProfile, equipmentLabels,
-  formatDuration, formatTempoSummary, formatThaiShortDate, nextWalkTarget,
-  planExerciseIds, programWeek, pullExerciseIds, resolveRange, resolveText,
-  shouldPromptMondayWaist, streakDays, todayKey, toSpeech, weekStripStatus,
+  buildDetailFullNarration, buildExportJson, buildSession, buildVoiceSampleSpeech,
+  coachPersonaConfig, dayPlanGroups, defaultProfile, equipmentLabels, formatDuration,
+  formatTempoSummary, formatThaiShortDate, nextWalkTarget, planExerciseIds, programWeek,
+  pullExerciseIds, resolveRange, resolveText, shouldPromptMondayWaist, streakDays,
+  todayKey, weekStripStatus,
 } from "./src/domain";
-import type { BodyLog, Profile, SessionLog } from "./src/domain";
+import type { BodyLog, CoachPersona, Profile, SessionLog } from "./src/domain";
 import { LivePlayer } from "./src/screens/LivePlayer";
 import { ProgressTab } from "./src/screens/ProgressTab";
 import { WalkPlayer } from "./src/screens/WalkPlayer";
@@ -928,28 +932,43 @@ function Detail({
   onTry: () => void;
 }) {
   const insets = useSafeAreaInsets();
-  const [speaking, setSpeaking] = useState(false);
+  const [speakingMode, setSpeakingMode] = useState<"none" | "cue" | "full">("none");
   const ex = exerciseById(id);
   const accent = catAccent(ex.category);
   const tempoSummary = formatTempoSummary(ex.tempo);
 
   useEffect(() => {
-    return () => { Speech.stop(); };
+    configureCoachAudioMode(profile.settings.playInSilentMode !== false);
+    getThaiVoices().catch(() => {});
+    return () => { stopCoachSpeech(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleSpeak = () => {
-    if (speaking) {
-      Speech.stop();
-      setSpeaking(false);
+  const toggleSpeakCue = () => {
+    if (speakingMode === "cue") {
+      stopCoachSpeech();
+      setSpeakingMode("none");
       return;
     }
-    setSpeaking(true);
-    Speech.speak(toSpeech(resolveText(ex.audio_cue, profile)), {
-      language: "th-TH",
-      rate: profile.settings.ttsRate,
-      onDone: () => setSpeaking(false),
-      onStopped: () => setSpeaking(false),
-      onError: () => setSpeaking(false),
+    setSpeakingMode("cue");
+    speakCoach(ex.audio_cue, profile, {
+      priority: true,
+      ignoreTtsSetting: true,
+      onDone: () => setSpeakingMode("none"),
+    });
+  };
+
+  const toggleSpeakFull = () => {
+    if (speakingMode === "full") {
+      stopCoachSpeech();
+      setSpeakingMode("none");
+      return;
+    }
+    setSpeakingMode("full");
+    speakCoach(buildDetailFullNarration(ex, profile, week), profile, {
+      priority: true,
+      ignoreTtsSetting: true,
+      onDone: () => setSpeakingMode("none"),
     });
   };
 
@@ -958,7 +977,7 @@ function Detail({
       <StatusBar style="dark" />
       <View style={[s.detailTopBar, { paddingTop: insets.top + 8 }]}>
         <Pressable
-          onPress={() => { Speech.stop(); onBack(); }}
+          onPress={() => { stopCoachSpeech(); onBack(); }}
           style={({ pressed }) => [s.backBtn, pressed && { opacity: 0.75 }]}
         >
           <Ionicons name="chevron-back" size={22} color={C.ink} />
@@ -1040,9 +1059,9 @@ function Detail({
               <Ionicons name="volume-high-outline" size={20} color={C.blue} />
               <Text style={[s.cueBoxTitle, { color: C.blue }]}>3. คิวเสียงระหว่างฝึก</Text>
             </View>
-            <Pressable onPress={toggleSpeak} style={s.miniSpeakBtn}>
-              <Ionicons name={speaking ? "stop" : "volume-high"} size={16} color={C.blue} />
-              <Text style={s.miniSpeakText}>{speaking ? "หยุด" : "ฟัง"}</Text>
+            <Pressable onPress={toggleSpeakCue} style={s.miniSpeakBtn}>
+              <Ionicons name={speakingMode === "cue" ? "stop" : "volume-high"} size={16} color={C.blue} />
+              <Text style={s.miniSpeakText}>{speakingMode === "cue" ? "หยุด" : "ฟังคิว"}</Text>
             </Pressable>
           </View>
           <Text style={s.body}>{resolveText(ex.audio_cue, profile)}</Text>
@@ -1067,15 +1086,17 @@ function Detail({
 
       <View style={[s.stickyBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
         <Pressable
-          onPress={toggleSpeak}
-          style={({ pressed }) => [s.stickySecondary, { flex: 1 }, pressed && { opacity: 0.8 }]}
+          onPress={toggleSpeakFull}
+          style={({ pressed }) => [s.stickySecondary, { flex: 1.15 }, pressed && { opacity: 0.8 }]}
         >
-          <Ionicons name={speaking ? "stop" : "volume-high"} size={20} color={C.deep} />
-          <Text style={s.stickySecondaryText}>{speaking ? "หยุดเสียง" : "ฟังคิวเสียง"}</Text>
+          <Ionicons name={speakingMode === "full" ? "stop" : "volume-high"} size={20} color={C.deep} />
+          <Text style={s.stickySecondaryText}>
+            {speakingMode === "full" ? "หยุดพากย์" : "ฟังพากย์เต็มท่า"}
+          </Text>
         </Pressable>
         <Pressable
-          onPress={() => { Speech.stop(); onTry(); }}
-          style={({ pressed }) => [s.stickyPrimary, { flex: 1.2 }, pressed && { opacity: 0.85 }]}
+          onPress={() => { stopCoachSpeech(); onTry(); }}
+          style={({ pressed }) => [s.stickyPrimary, { flex: 1 }, pressed && { opacity: 0.85 }]}
         >
           <Ionicons name="play" size={20} color={C.onDark} />
           <Text style={s.stickyPrimaryText}>ลองท่านี้</Text>
@@ -1098,6 +1119,19 @@ function Settings({
   bodyLogs: BodyLog[];
   onReset: () => void;
 }) {
+  const [thaiVoices, setThaiVoices] = useState<ThaiVoiceInfo[]>([]);
+  const [voicesLoaded, setVoicesLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getThaiVoices().then((list) => {
+      if (!active) return;
+      setThaiVoices(list);
+      setVoicesLoaded(true);
+    });
+    return () => { active = false; };
+  }, []);
+
   const set = (patch: Partial<Profile>) => setProfile((p) => ({ ...p, ...patch }));
   const setSetting = (patch: Partial<Profile["settings"]>) =>
     setProfile((p) => ({ ...p, settings: { ...p.settings, ...patch } }));
@@ -1141,14 +1175,21 @@ function Settings({
     }
   };
 
-  const testVoice = () => {
-    Speech.stop();
-    Speech.speak(toSpeech("ยืดกระหม่อม เก็บคาง กดไหล่ แขม่วพุงเบา ๆ พร้อมฝึกครับ"), {
-      language: "th-TH",
-      rate: profile.settings.ttsRate,
+  const testVoice = async () => {
+    await configureCoachAudioMode(profile.settings.playInSilentMode !== false);
+    speakCoach(buildVoiceSampleSpeech(profile), profile, {
+      priority: true,
+      ignoreTtsSetting: true,
     });
   };
 
+  const testBeep = async () => {
+    await configureCoachAudioMode(profile.settings.playInSilentMode !== false);
+    playCueSound("start", true);
+  };
+
+  const personas: CoachPersona[] = ["warm_male", "warm_female", "concise"];
+  const activePersona = coachPersonaConfig(profile.settings.coachPersona);
   const rates = [
     { value: 0.85, label: "ช้า 0.85×" },
     { value: 1, label: "ปกติ 1.0×" },
@@ -1215,15 +1256,81 @@ function Settings({
       </View>
 
       <View style={s.card}>
-        <Text style={s.cardTitle}>เสียงและการฝึก</Text>
+        <Text style={s.cardTitle}>เสียงพากย์โค้ชและเสียงแจ้งเตือน</Text>
         <ToggleRow
-          label="เสียงพูดภาษาไทย"
-          sub="อ่านคิวท่าและนับจังหวะระหว่างฝึก"
+          label="เสียงพากย์ภาษาไทย"
+          sub="อ่านคิวท่า นับจังหวะ และให้กำลังใจระหว่างฝึก"
           value={profile.settings.tts}
           onChange={(v) => setSetting({ tts: v })}
         />
 
-        <Text style={s.settingLabel}>ความเร็วเสียงพูด</Text>
+        <Text style={s.settingLabel}>สไตล์โค้ชพากย์เสียง</Text>
+        <View style={s.rowGap}>
+          {personas.map((id) => {
+            const cfg = coachPersonaConfig(id);
+            const active = activePersona.id === id;
+            return (
+              <Pressable
+                key={id}
+                onPress={() => setSetting({ coachPersona: id })}
+                style={[s.pillChoice, active && s.pillChoiceActive]}
+              >
+                <Text style={[s.pillChoiceText, active && { color: C.onDark }]}>{cfg.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={[s.muted, { marginTop: 6 }]}>{activePersona.description}</Text>
+
+        <Text style={[s.settingLabel, { marginTop: 14 }]}>เสียงพากย์ในเครื่อง</Text>
+        {thaiVoices.length > 0 ? (
+          <View style={s.voiceList}>
+            <Pressable
+              onPress={() => setSetting({ voiceId: null })}
+              style={[s.voiceOption, !profile.settings.voiceId && s.voiceOptionActive]}
+            >
+              <Ionicons
+                name={!profile.settings.voiceId ? "checkmark-circle" : "ellipse-outline"}
+                size={18}
+                color={!profile.settings.voiceId ? C.onDark : C.muted}
+              />
+              <Text style={[s.voiceOptionText, !profile.settings.voiceId && { color: C.onDark }]}>
+                อัตโนมัติ (แนะนำ)
+              </Text>
+            </Pressable>
+            {thaiVoices.slice(0, 6).map((v) => {
+              const active = profile.settings.voiceId === v.identifier;
+              const isEnhanced = v.quality === "Enhanced";
+              return (
+                <Pressable
+                  key={v.identifier}
+                  onPress={() => setSetting({ voiceId: v.identifier })}
+                  style={[s.voiceOption, active && s.voiceOptionActive]}
+                >
+                  <Ionicons
+                    name={active ? "checkmark-circle" : "ellipse-outline"}
+                    size={18}
+                    color={active ? C.onDark : C.muted}
+                  />
+                  <Text style={[s.voiceOptionText, active && { color: C.onDark }]} numberOfLines={1}>
+                    {v.name}{isEnhanced ? " · เสียงคมชัด" : ""}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : voicesLoaded ? (
+          <View style={[s.privacyBox, { marginTop: 4, backgroundColor: C.amberBg }]}>
+            <Ionicons name="information-circle" size={18} color={C.amber} />
+            <Text style={[s.privacyText, { color: C.amber }]}>
+              ยังไม่พบเสียงภาษาไทยในเครื่องนี้ คุณสามารถติดตั้งเพิ่มได้ที่ ตั้งค่าเครื่อง → เสียงอ่านข้อความ (Text-to-Speech) → ภาษาไทย
+            </Text>
+          </View>
+        ) : (
+          <Text style={s.muted}>กำลังค้นหาเสียงภาษาไทยในเครื่อง…</Text>
+        )}
+
+        <Text style={[s.settingLabel, { marginTop: 14 }]}>ความเร็วเสียงพากย์</Text>
         <View style={s.rowGap}>
           {rates.map((r) => {
             const active = Math.abs(profile.settings.ttsRate - r.value) < 0.05;
@@ -1239,15 +1346,44 @@ function Settings({
           })}
         </View>
 
-        <Pressable
-          onPress={testVoice}
-          style={({ pressed }) => [s.softBtn, { marginTop: 10 }, pressed && { opacity: 0.8 }]}
-        >
-          <Ionicons name="volume-high-outline" size={20} color={C.deep} />
-          <Text style={s.softBtnText}>ทดสอบเสียงพูด</Text>
-        </Pressable>
+        <View style={[s.rowGap, { marginTop: 12 }]}>
+          <Pressable
+            onPress={testVoice}
+            style={({ pressed }) => [s.softBtn, { flex: 1.2 }, pressed && { opacity: 0.8 }]}
+          >
+            <Ionicons name="volume-high-outline" size={20} color={C.deep} />
+            <Text style={s.softBtnText}>ทดสอบเสียงพากย์</Text>
+          </Pressable>
+          <Pressable
+            onPress={testBeep}
+            style={({ pressed }) => [s.softBtn, { flex: 1, backgroundColor: C.blueBg }, pressed && { opacity: 0.8 }]}
+          >
+            <Ionicons name="musical-notes-outline" size={19} color={C.blue} />
+            <Text style={[s.softBtnText, { color: C.blue }]}>ทดสอบเสียงบี๊บ</Text>
+          </Pressable>
+        </View>
 
-        <View style={{ height: 6 }} />
+        <View style={{ height: 8 }} />
+        <ToggleRow
+          label="นับถอยหลังด้วยเสียง 3-2-1"
+          sub="ขาน “สาม สอง หนึ่ง” ก่อนจบแต่ละช่วง"
+          value={profile.settings.voiceCountdown !== false}
+          onChange={(v) => setSetting({ voiceCountdown: v })}
+        />
+        <ToggleRow
+          label="เสียงบี๊บแจ้งจังหวะ"
+          sub="เสียงติ๊กสั้น เสียงเริ่มเซต และเสียงจบการฝึก"
+          value={profile.settings.sfx}
+          onChange={(v) => setSetting({ sfx: v })}
+        />
+        <ToggleRow
+          label="เล่นเสียงแม้ปิดเสียงเครื่อง (iOS)"
+          value={profile.settings.playInSilentMode !== false}
+          onChange={(v) => {
+            setSetting({ playInSilentMode: v });
+            configureCoachAudioMode(v);
+          }}
+        />
         <ToggleRow
           label="สั่นเตือนจังหวะ"
           value={profile.settings.haptics}
@@ -1615,6 +1751,14 @@ const s = StyleSheet.create({
   },
   pillChoiceActive: { backgroundColor: C.deep },
   pillChoiceText: { fontSize: 14, fontWeight: "800", color: C.deep, textAlign: "center" },
+  voiceList: { gap: 7, marginTop: 4 },
+  voiceOption: {
+    flexDirection: "row", alignItems: "center", gap: 8,
+    minHeight: 46, borderRadius: 13, paddingHorizontal: 12,
+    backgroundColor: C.cardSoft, borderWidth: 1, borderColor: C.line,
+  },
+  voiceOptionActive: { backgroundColor: C.deep, borderColor: C.deep },
+  voiceOptionText: { flex: 1, fontSize: 14.5, fontWeight: "700", color: C.ink },
   softBtn: {
     minHeight: 56, borderRadius: 16, backgroundColor: C.mint,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,

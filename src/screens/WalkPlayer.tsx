@@ -1,14 +1,18 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useKeepAwake } from "expo-keep-awake";
-import * as Speech from "expo-speech";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
+} from "../audio/coachAudio";
 import { RingTimer } from "../components/RingTimer";
 import { WALK } from "../data";
-import { formatClock, todayKey, toSpeech } from "../domain";
+import {
+  buildWalkLockSpeech, buildWalkMilestoneSpeech, formatClock, todayKey,
+} from "../domain";
 import type { Profile, SessionLog } from "../domain";
 import type { AppColors } from "../theme";
 
@@ -49,12 +53,14 @@ export function WalkPlayer({
   const pausedMs = useRef(0);
   const mutedRef = useRef(!profile.settings.tts);
   const spoken = useRef<Set<string>>(new Set());
+  const lockAllDoneSpoken = useRef(false);
   mutedRef.current = muted;
 
-  const speak = (text: string, priority = false) => {
-    if (mutedRef.current) return;
-    if (priority) Speech.stop();
-    Speech.speak(toSpeech(text), { language: "th-TH", rate: profile.settings.ttsRate });
+  const speak = (text: string, priority = false, ignoreTtsSetting = false) => {
+    speakCoach(text, profile, { priority, muted: mutedRef.current, ignoreTtsSetting });
+  };
+  const beep = (kind: "tick" | "start" | "done") => {
+    playCueSound(kind, profile.settings.sfx);
   };
   const buzz = (kind: "light" | "success" = "light") => {
     if (!profile.settings.haptics) return;
@@ -63,7 +69,10 @@ export function WalkPlayer({
   };
 
   useEffect(() => {
-    return () => { Speech.stop(); };
+    configureCoachAudioMode(profile.settings.playInSilentMode !== false);
+    getThaiVoices().catch(() => {});
+    return () => { stopCoachSpeech(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const targetSec = profile.walkTargetMin * 60;
@@ -85,25 +94,50 @@ export function WalkPlayer({
 
   useEffect(() => {
     if (phase !== "lock") return;
-    if (checked >= WALK.postureLock.length) return;
-    speak(WALK.postureLock[checked], checked === 0);
-    const t = setTimeout(() => setChecked((x) => x + 1), 6000);
+    if (checked >= WALK.postureLock.length) {
+      if (!lockAllDoneSpoken.current) {
+        lockAllDoneSpoken.current = true;
+        beep("tick");
+        buzz("light");
+        speak("ล็อกท่าครบแล้ว พร้อมกดเริ่มเดินได้เลย", true);
+      }
+      return;
+    }
+    if (checked > 0) beep("tick");
+    speak(
+      buildWalkLockSpeech(checked, WALK.postureLock.length, WALK.postureLock[checked], profile),
+      true,
+    );
+    const t = setTimeout(() => setChecked((x) => x + 1), 6500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, checked]);
 
   useEffect(() => {
     if (phase !== "walk" || paused) return;
-    const marks: [string, number, string][] = [
-      ["half", targetSec / 2, "ครึ่งทางแล้ว เก่งมาก"],
-      ["last", targetSec - 60, "อีก 1 นาที"],
-      ["done", targetSec, "ครบเวลาแล้ว เดินช้าลง 2 ถึง 3 นาทีเพื่อคูลดาวน์"],
+    const marks: [string, number, () => string][] = [
+      ["half", targetSec / 2, () => buildWalkMilestoneSpeech("half", { targetMin: profile.walkTargetMin, profile })],
+      ["last", targetSec - 60, () => buildWalkMilestoneSpeech("one_min", { targetMin: profile.walkTargetMin, profile })],
+      ["done", targetSec, () => buildWalkMilestoneSpeech("done", { targetMin: profile.walkTargetMin, profile })],
     ];
-    for (const [key, at, text] of marks) {
+    if (profile.walkTargetMin >= 20) {
+      marks.push([
+        "five_left",
+        targetSec - 300,
+        () => buildWalkMilestoneSpeech("five_min", { targetMin: profile.walkTargetMin, profile }),
+      ]);
+    }
+    for (const [key, at, makeText] of marks) {
       if (elapsedSec >= at && !spoken.current.has(key)) {
         spoken.current.add(key);
-        speak(text, true);
-        buzz(key === "done" ? "success" : "light");
+        speak(makeText(), true);
+        if (key === "done") {
+          beep("done");
+          buzz("success");
+        } else {
+          beep("tick");
+          buzz("light");
+        }
       }
     }
     const cueMark = `cue-${Math.floor(elapsedSec / 300)}`;
@@ -120,10 +154,16 @@ export function WalkPlayer({
     startedAt.current = Date.now();
     pausedMs.current = 0;
     pausedAt.current = null;
+    spoken.current = new Set(["cue-0"]);
     setPaused(false);
     setNow(Date.now());
     setPhase("walk");
-    speak(`เริ่มเดิน ${profile.walkTargetMin} นาที ${cue}`, true);
+    beep("start");
+    buzz("light");
+    speak(
+      buildWalkMilestoneSpeech("start", { targetMin: profile.walkTargetMin, cue, profile }),
+      true,
+    );
   };
 
   const togglePause = () => {
@@ -135,14 +175,14 @@ export function WalkPlayer({
     } else {
       pausedAt.current = Date.now();
       setPaused(true);
-      Speech.stop();
+      stopCoachSpeech();
     }
   };
 
   const toggleMute = () => {
     setMuted((prev) => {
       const next = !prev;
-      if (next) Speech.stop();
+      if (next) stopCoachSpeech();
       return next;
     });
   };
@@ -151,11 +191,11 @@ export function WalkPlayer({
     if (phase === "walk") {
       Alert.alert("ออกจากการเดิน?", "เวลาเดินรอบนี้จะไม่ถูกบันทึก", [
         { text: "เดินต่อ", style: "cancel" },
-        { text: "ออก", style: "destructive", onPress: () => { Speech.stop(); onExit(); } },
+        { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
       ]);
       return;
     }
-    Speech.stop();
+    stopCoachSpeech();
     onExit();
   };
 
@@ -326,9 +366,18 @@ export function WalkPlayer({
             </View>
 
             <View style={[styles.cueCard, { backgroundColor: colors.blueBg, borderColor: colors.blue }]}>
-              <View style={styles.cueHeader}>
-                <Ionicons name="volume-high-outline" size={20} color={colors.blue} />
-                <Text style={[styles.cueTitle, { color: colors.blue }]}>คำแนะนำตอนนี้</Text>
+              <View style={styles.cueHeaderBetween}>
+                <View style={styles.cueHeader}>
+                  <Ionicons name="volume-high-outline" size={20} color={colors.blue} />
+                  <Text style={[styles.cueTitle, { color: colors.blue }]}>คำแนะนำตอนนี้</Text>
+                </View>
+                <Pressable
+                  onPress={() => speak(cue, true, true)}
+                  style={[styles.replayPill, { backgroundColor: colors.card }]}
+                >
+                  <Ionicons name="volume-high" size={14} color={colors.blue} />
+                  <Text style={[styles.replayText, { color: colors.blue }]}>ฟังซ้ำ</Text>
+                </Pressable>
               </View>
               <Text style={[styles.cueBody, { color: colors.ink }]}>{cue}</Text>
             </View>
@@ -353,7 +402,7 @@ export function WalkPlayer({
               <Pressable
                 onPress={() => {
                   if (!paused) pausedAt.current = Date.now();
-                  Speech.stop();
+                  stopCoachSpeech();
                   setPhase("rating");
                 }}
                 style={({ pressed }) => [
@@ -513,6 +562,12 @@ const styles = StyleSheet.create({
   statPillValue: { fontSize: 22, fontWeight: "800", marginTop: 2, fontVariant: ["tabular-nums"] },
   cueCard: { borderRadius: 20, borderWidth: 1, padding: 16, gap: 6, marginBottom: 16 },
   cueHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
+  cueHeaderBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  replayPill: {
+    flexDirection: "row", alignItems: "center", gap: 4,
+    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999,
+  },
+  replayText: { fontSize: 12.5, fontWeight: "800" },
   cueTitle: { fontSize: 15, fontWeight: "800" },
   cueBody: { fontSize: 17.5, lineHeight: 26, fontWeight: "700" },
   walkControls: { flexDirection: "row", gap: 10 },
