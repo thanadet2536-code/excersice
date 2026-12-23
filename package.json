@@ -1,0 +1,29 @@
+{
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "3.2.1",
+    "expo": "~58.1.5",
+    "expo-haptics": "~58.0.8",
+    "expo-keep-awake": "~58.0.4",
+    "expo-speech": "~58.0.4",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.1",
+    "react-native": "0.89.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.4",
+    "typescript": "~7.1.2",
+    "babel-preset-expo": "~58.0.32"
+  },
+  "main": "node_modules/expo/AppEntry.js",
+  "name": "excersice-posturecoach",
+  "private": true,
+  "scripts": {
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "start": "expo start",
+    "test": "node --experimental-strip-types --test src/domain.test.ts",
+    "typecheck": "tsc --noEmit",
+    "web": "expo start --web"
+  },
+  "version": "0.1.0"
+}

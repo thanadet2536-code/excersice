@@ -1,0 +1,1 @@
+{"expo":{"android":{"package":"com.thanadet.posturecoach"},"ios":{"bundleIdentifier":"com.thanadet.posturecoach","supportsTablet":true},"name":"PostureCoach","orientation":"portrait","scheme":"posturecoach","slug":"posturecoach","splash":{"backgroundColor":"#123B2F","resizeMode":"contain"},"userInterfaceStyle":"automatic","version":"0.1.0","web":{"bundler":"metro"}}}
