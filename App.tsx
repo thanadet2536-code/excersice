@@ -1,52 +1,120 @@
+import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Haptics from "expo-haptics";
-import { useKeepAwake } from "expo-keep-awake";
 import * as Speech from "expo-speech";
 import { StatusBar } from "expo-status-bar";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View,
+  Alert, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View,
 } from "react-native";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { CATEGORIES, DISCLAIMER, EXERCISES, WALK, WEEK_PLAN, exerciseById } from "./src/data";
-import type { Exercise } from "./src/data";
+import type { BlockId, Category, Exercise } from "./src/data";
 import {
-  buildSession, defaultProfile, equipmentLabels, formatClock, formatDuration,
-  guidedPosition, nextWalkTarget, planExerciseIds, programWeek, resolveRange,
-  resolveText, streakDays, toSpeech, todayKey,
+  buildExportJson, buildSession, dayPlanGroups, defaultProfile, equipmentLabels,
+  formatDuration, formatTempoSummary, formatThaiShortDate, nextWalkTarget,
+  planExerciseIds, programWeek, pullExerciseIds, resolveRange, resolveText,
+  shouldPromptMondayWaist, streakDays, todayKey, toSpeech, weekStripStatus,
 } from "./src/domain";
-import type { BodyLog, Profile, SessionLog, SessionStep } from "./src/domain";
+import type { BodyLog, Profile, SessionLog } from "./src/domain";
+import { LivePlayer } from "./src/screens/LivePlayer";
+import { ProgressTab } from "./src/screens/ProgressTab";
+import { WalkPlayer } from "./src/screens/WalkPlayer";
+import type { AppColors } from "./src/theme";
 
-const C = {
-  bg: "#F6F1E7", card: "#FFFFFF", ink: "#17352B", muted: "#718078", line: "#E7DFD2",
-  deep: "#123B2F", teal: "#0E7C6B", mint: "#DDF2E8", lime: "#CDE86B", coral: "#FF7A59",
-  cream: "#FFF8E8", red: "#B42318", redBg: "#FFF0EE", green: "#067647", greenBg: "#EAF8EF",
-  blue: "#175CD3", blueBg: "#EDF5FF", amber: "#B54708", amberBg: "#FFF6E5",
+export const C: AppColors = {
+  bg: "#F8F5EF",
+  card: "#FFFFFF",
+  cardSoft: "#F2EFE8",
+  line: "#E4DDD0",
+  ink: "#142B22",
+  inkSoft: "#3E564C",
+  muted: "#6A7A73",
+  onDark: "#FFFFFF",
+  onDarkSoft: "#D6EAE1",
+  deep: "#123B2F",
+  teal: "#0E7C6B",
+  mint: "#DCF2E8",
+  lime: "#D2EC73",
+  coral: "#D44B27",
+  coralSoft: "#FDECE7",
+  cream: "#FFF7E6",
+  green: "#067647",
+  greenBg: "#E8F7EE",
+  blue: "#1559C4",
+  blueBg: "#ECF4FF",
+  amber: "#A84307",
+  amberBg: "#FFF4E0",
+  red: "#B42318",
+  redBg: "#FFF0EE",
+  overlay: "rgba(12, 26, 20, 0.56)",
+  heroBlob1: "rgba(210, 236, 115, 0.16)",
+  heroBlob2: "rgba(212, 75, 39, 0.22)",
+  track: "#E5EAE6",
 };
+
 type Tab = "today" | "library" | "progress" | "settings";
-type Screen = { name: "main" } | { name: "detail"; id: string } | { name: "player"; ids: string[]; quick: boolean } | { name: "walk" };
+type Screen =
+  | { name: "main" }
+  | { name: "detail"; id: string }
+  | { name: "player"; ids: string[]; quick: boolean }
+  | { name: "walk" };
+
 const STORE_KEY = "posturecoach:v1";
 const DAY_TH = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
+const PULL_LABELS: Record<Profile["pullChoice"], string> = {
+  auto: "อัตโนมัติ",
+  band: "ใช้ยางยืด",
+  row: "ดัมเบล / ขวดน้ำ",
+  both: "ทำทั้ง 2 ท่า",
+};
+const PULL_DESC: Record<Profile["pullChoice"], string> = {
+  auto: "เลือกให้อัตโนมัติตามอุปกรณ์ที่คุณมี",
+  band: "ใช้ท่าดึงหลังบนด้วยยางยืด",
+  row: "ใช้ท่าดึงหลังบนด้วยดัมเบลหรือขวดน้ำ",
+  both: "ฝึกครบทั้งท่าดึงยางและท่าดัมเบล",
+};
 
-function Btn(props: { title: string; onPress: () => void; kind?: "primary" | "soft" | "ghost" | "danger"; disabled?: boolean }) {
-  return (
-    <Pressable disabled={props.disabled} onPress={props.onPress}
-      style={({ pressed }) => [s.btn, props.kind === "soft" && s.btnSoft, props.kind === "ghost" && s.btnGhost,
-        props.kind === "danger" && s.btnDanger, pressed && { opacity: 0.82 }, props.disabled && { opacity: 0.45 }]}>
-      <Text style={[s.btnText, (props.kind === "soft" || props.kind === "ghost") && { color: C.deep }]}>{props.title}</Text>
-    </Pressable>
-  );
+function catAccent(cat: Category | BlockId): { fg: string; bg: string } {
+  switch (cat) {
+    case "release":
+      return { fg: C.amber, bg: C.amberBg };
+    case "core":
+      return { fg: C.teal, bg: C.mint };
+    case "neck_shoulder":
+      return { fg: C.blue, bg: C.blueBg };
+    case "upper":
+      return { fg: C.coral, bg: C.coralSoft };
+    case "lower":
+    case "strength":
+      return { fg: C.deep, bg: C.cardSoft };
+  }
 }
-function Chip({ text, tone }: { text: string; tone?: "mint" | "cream" | "gray" }) {
-  return <View style={[s.chip, tone === "cream" && { backgroundColor: C.cream }, tone === "gray" && { backgroundColor: "#EEF1EE" }]}>
-    <Text style={s.chipText}>{text}</Text></View>;
-}
+
 function summary(ex: Exercise, profile: Profile, week: number): string {
   const sets = resolveRange(ex.sets, profile, week);
-  if (ex.mode === "hold") return `${sets} เซต · ${ex.sides === "each" ? "ข้างละ " : ""}${resolveRange(ex.holdSec ?? 30, profile, week)} วิ`;
+  if (ex.mode === "hold") {
+    return `${sets} เซต · ${ex.sides === "each" ? "ข้างละ " : ""}${resolveRange(ex.holdSec ?? 30, profile, week)} วิ`;
+  }
   return `${sets} เซต · ${ex.sides === "each" ? "ข้างละ " : ""}${resolveRange(ex.reps ?? 10, profile, week)} ครั้ง`;
 }
 
+function formatThaiFullDate(dateKey: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateKey);
+  if (!m) return dateKey;
+  const buddhistYear = parseInt(m[1], 10) + 543;
+  return `${formatThaiShortDate(dateKey)} ${buddhistYear}`;
+}
+
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <MainApp />
+    </SafeAreaProvider>
+  );
+}
+
+function MainApp() {
+  const insets = useSafeAreaInsets();
   const [loaded, setLoaded] = useState(false);
   const [profile, setProfile] = useState<Profile>(() => defaultProfile());
   const [logs, setLogs] = useState<SessionLog[]>([]);
@@ -54,642 +122,1517 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("today");
   const [screen, setScreen] = useState<Screen>({ name: "main" });
   const [quick, setQuick] = useState(false);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => todayKey());
+  const [libFilter, setLibFilter] = useState<"all" | Category>("all");
+  const [showWalkLock, setShowWalkLock] = useState(false);
 
   useEffect(() => {
     AsyncStorage.getItem(STORE_KEY).then((raw) => {
       if (raw) {
         try {
           const data = JSON.parse(raw);
-          if (data.profile) setProfile({ ...defaultProfile(), ...data.profile, settings: { ...defaultProfile().settings, ...data.profile.settings } });
+          if (data.profile) {
+            const def = defaultProfile();
+            const merged: Profile = {
+              ...def,
+              ...data.profile,
+              settings: { ...def.settings, ...data.profile.settings },
+            };
+            setProfile(merged);
+            setQuick(Boolean(merged.settings.quickDefault));
+          }
           if (Array.isArray(data.logs)) setLogs(data.logs);
           if (Array.isArray(data.bodyLogs)) setBodyLogs(data.bodyLogs);
-        } catch { /* start fresh on corrupt storage */ }
+        } catch {
+          // start fresh on corrupt storage
+        }
       }
       setLoaded(true);
     });
   }, []);
+
   useEffect(() => {
-    if (loaded) AsyncStorage.setItem(STORE_KEY, JSON.stringify({ profile, logs, bodyLogs })).catch(() => {});
+    if (loaded) {
+      AsyncStorage.setItem(STORE_KEY, JSON.stringify({ profile, logs, bodyLogs })).catch(() => {});
+    }
   }, [loaded, profile, logs, bodyLogs]);
 
   const week = programWeek(profile.programStartDate);
   useEffect(() => {
-    if (loaded && profile.disclaimerAcceptedAt) setProfile((p) => nextWalkTarget(p, logs, week));
+    if (loaded && profile.disclaimerAcceptedAt) {
+      setProfile((p) => nextWalkTarget(p, logs, week));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, week]);
 
-  if (!loaded) return <View style={[s.root, s.center]}><Text style={s.h1}>PostureCoach</Text><Text style={s.muted}>กำลังเปิดโปรแกรม…</Text></View>;
+  const painCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const log of logs) {
+      for (const id of log.painExIds) map[id] = (map[id] ?? 0) + 1;
+    }
+    return map;
+  }, [logs]);
+
+  if (!loaded) {
+    return (
+      <View style={[s.root, s.center]}>
+        <StatusBar style="dark" />
+        <View style={s.splashLogo}>
+          <Ionicons name="body" size={34} color={C.lime} />
+        </View>
+        <Text style={s.h1}>PostureCoach</Text>
+        <Text style={s.muted}>กำลังเปิดโปรแกรม…</Text>
+      </View>
+    );
+  }
+
   if (!profile.disclaimerAcceptedAt) {
-    return <Onboarding onDone={(p) => { setProfile(p); setQuick(p.settings.quickDefault); }} />;
+    return (
+      <Onboarding
+        onDone={(p) => {
+          setProfile(p);
+          setQuick(p.settings.quickDefault);
+          setSelectedDateKey(todayKey());
+        }}
+      />
+    );
   }
+
   if (screen.name === "detail") {
-    return <Detail id={screen.id} profile={profile} week={week} painCount={logs.filter((l) => l.painExIds.includes(screen.id)).length}
-      onBack={() => setScreen({ name: "main" })} onTry={() => setScreen({ name: "player", ids: [screen.id], quick: false })} />;
+    return (
+      <Detail
+        id={screen.id}
+        profile={profile}
+        week={week}
+        painCount={painCounts[screen.id] ?? 0}
+        onBack={() => setScreen({ name: "main" })}
+        onTry={() => setScreen({ name: "player", ids: [screen.id], quick: false })}
+      />
+    );
   }
+
   if (screen.name === "player") {
-    return <Player ids={screen.ids} quick={screen.quick} profile={profile} week={week}
-      onExit={() => setScreen({ name: "main" })}
-      onSave={(log) => { setLogs((x) => [log, ...x]); setScreen({ name: "main" }); setTab("progress"); }} />;
+    return (
+      <LivePlayer
+        ids={screen.ids}
+        quick={screen.quick}
+        profile={profile}
+        week={week}
+        colors={C}
+        onExit={() => setScreen({ name: "main" })}
+        onSave={(log) => {
+          setLogs((prev) => [log, ...prev]);
+          setScreen({ name: "main" });
+          setTab("progress");
+        }}
+      />
+    );
   }
+
   if (screen.name === "walk") {
-    return <WalkPlayer profile={profile} onExit={() => setScreen({ name: "main" })}
-      onSave={(log) => { setLogs((x) => [log, ...x]); setScreen({ name: "main" }); setTab("progress"); }} />;
+    return (
+      <WalkPlayer
+        profile={profile}
+        colors={C}
+        onExit={() => setScreen({ name: "main" })}
+        onSave={(log) => {
+          setLogs((prev) => [log, ...prev]);
+          setScreen({ name: "main" });
+          setTab("progress");
+        }}
+      />
+    );
   }
 
   const today = new Date();
-  const plan = WEEK_PLAN[today.getDay()];
-  const ids = planExerciseIds(today, profile);
-  const est = buildSession({ exerciseIds: ids, profile, week, quick }).estSec;
-  const doneToday = logs.some((l) => l.date === todayKey() && l.completed);
+  const realTodayKey = todayKey(today);
+  const strip = weekStripStatus(logs, today);
+  const selectedStripItem = strip.find((d) => d.dateKey === selectedDateKey);
+  const selectedDate = selectedStripItem ? selectedStripItem.date : today;
+  const isViewingToday = selectedDate.getDay() === today.getDay() && todayKey(selectedDate) === realTodayKey;
+  const plan = WEEK_PLAN[selectedDate.getDay()];
+  const groups = dayPlanGroups(selectedDate, profile);
+  const ids = planExerciseIds(selectedDate, profile);
+  const normalEst = buildSession({ exerciseIds: ids, profile, week, quick: false }).estSec;
+  const quickEst = buildSession({ exerciseIds: ids, profile, week, quick: true }).estSec;
+  const activeEst = quick ? quickEst : normalEst;
+  const doneSelectedDay = logs.some((l) => l.date === todayKey(selectedDate) && l.kind === "workout" && l.completed);
+  const showWaistPrompt = shouldPromptMondayWaist(bodyLogs, today);
+  const streak = streakDays(logs, today);
+
+  const filteredCategories = (Object.keys(CATEGORIES) as Category[]).filter(
+    (cat) => libFilter === "all" || libFilter === cat,
+  );
+
+  const tabItems: { key: Tab; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap; label: string }[] = [
+    { key: "today", icon: "home-outline", activeIcon: "home", label: "วันนี้" },
+    { key: "library", icon: "grid-outline", activeIcon: "grid", label: "คลังท่า" },
+    { key: "progress", icon: "stats-chart-outline", activeIcon: "stats-chart", label: "ความคืบหน้า" },
+    { key: "settings", icon: "settings-outline", activeIcon: "settings", label: "ตั้งค่า" },
+  ];
 
   return (
     <View style={s.root}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
-        <View style={s.header}>
-          <View style={s.logo}><Text style={s.logoText}>P</Text></View>
-          <View style={{ flex: 1 }}><Text style={s.h1}>PostureCoach</Text><Text style={s.muted}>ยืนตรง เดินดี แข็งแรงทุกวัน</Text></View>
-          <View style={s.streak}><Text style={s.streakNum}>{streakDays(logs)}</Text><Text style={s.streakLabel}>วันต่อเนื่อง</Text></View>
-        </View>
-
+      <ScrollView
+        contentContainerStyle={[
+          s.page,
+          { paddingTop: insets.top + 14, paddingBottom: Math.max(insets.bottom + 94, 108) },
+        ]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
         {tab === "today" && (
           <>
+            <View style={s.header}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.headerMeta}>
+                  {DAY_TH[today.getDay()]} {formatThaiShortDate(realTodayKey)} · สัปดาห์ที่ {week}
+                </Text>
+                <Text style={s.brandTitle}>PostureCoach</Text>
+              </View>
+              <Pressable
+                onPress={() => setTab("progress")}
+                style={({ pressed }) => [s.streakPill, pressed && { opacity: 0.8 }]}
+              >
+                <Ionicons name="flame" size={18} color={C.coral} />
+                <Text style={s.streakNum}>{streak}</Text>
+                <Text style={s.streakLabel}>วัน</Text>
+              </Pressable>
+            </View>
+
+            <View style={s.weekCard}>
+              <View style={s.weekRow}>
+                {strip.map((d) => {
+                  const selected = d.dateKey === todayKey(selectedDate);
+                  const dPlan = WEEK_PLAN[d.dayOfWeek];
+                  const tag = dPlan.walk ? "เดิน" : d.dayOfWeek === 0 ? "พัก" : "เวท";
+                  return (
+                    <Pressable
+                      key={d.dateKey}
+                      onPress={() => setSelectedDateKey(d.dateKey)}
+                      style={[
+                        s.dayTile,
+                        selected && s.dayTileSelected,
+                        !selected && d.isToday && s.dayTileToday,
+                      ]}
+                    >
+                      <Text style={[s.dayLabel, selected && { color: C.onDark }]}>
+                        {DAY_TH[d.dayOfWeek]}
+                      </Text>
+                      <Text style={[s.dayTag, selected && { color: C.lime }]}>{tag}</Text>
+                      <View style={s.dayDotSlot}>
+                        {d.completed ? (
+                          <Ionicons
+                            name="checkmark-circle"
+                            size={14}
+                            color={selected ? C.lime : C.green}
+                          />
+                        ) : d.isToday ? (
+                          <View style={[s.todayDot, { backgroundColor: selected ? C.lime : C.teal }]} />
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {!isViewingToday && (
+                <Pressable onPress={() => setSelectedDateKey(realTodayKey)} style={s.backTodayRow}>
+                  <Ionicons name="return-up-back" size={15} color={C.teal} />
+                  <Text style={s.backTodayText}>กำลังดูแผนวัน{DAY_TH[selectedDate.getDay()]} · แตะเพื่อกลับวันนี้</Text>
+                </Pressable>
+              )}
+            </View>
+
             <View style={s.hero}>
-              <View style={s.heroCircle} /><View style={[s.heroCircle, s.heroCircle2]} />
-              <Text style={s.heroKicker}>วันนี้ · {DAY_TH[today.getDay()]} · สัปดาห์ที่ {week}</Text>
-              <Text style={s.heroTitle}>{plan.title}</Text>
-              <Text style={s.heroSub}>{ids.length} ท่า · {formatDuration(est)}{doneToday ? " · ทำครบวันนี้แล้ว ✓" : ""}</Text>
-              <View style={[s.row, { marginTop: 18 }]}>
-                <View style={{ flex: 1 }}><Btn title="▶ เริ่มฝึก" onPress={() => setScreen({ name: "player", ids, quick })} /></View>
-                {plan.walk && <View style={{ flex: 1 }}><Btn title={`เดิน ${profile.walkTargetMin} นาที`} kind="soft" onPress={() => setScreen({ name: "walk" })} /></View>}
-              </View>
-            </View>
-            <View style={s.card}>
-              <View style={s.switchRow}>
-                <View style={{ flex: 1 }}><Text style={s.cardTitle}>Quick mode</Text><Text style={s.muted}>ทุกท่าเหลือ 1 เซต ใช้เวลาราว 10 นาที</Text></View>
-                <Switch value={quick} onValueChange={setQuick} trackColor={{ true: C.teal }} />
-              </View>
-              <View style={s.week}>
-                {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-                  <View key={d} style={[s.day, d === today.getDay() && s.dayToday]}>
-                    <Text style={[s.dayText, d === today.getDay() && { color: C.teal, fontWeight: "800" }]}>{DAY_TH[d]}</Text>
-                    <Text style={s.dayDot}>{WEEK_PLAN[d].walk ? "เดิน" : d === 0 ? "พัก" : "เวท"}</Text>
+              <View style={s.heroBlob1} />
+              <View style={s.heroBlob2} />
+              <View style={s.heroTopRow}>
+                <Text style={s.heroKicker}>
+                  {isViewingToday ? "แผนวันนี้" : `แผนวัน${DAY_TH[selectedDate.getDay()]}`} · {DAY_TH[selectedDate.getDay()]}
+                </Text>
+                {doneSelectedDay && (
+                  <View style={s.doneBadge}>
+                    <Ionicons name="checkmark-circle" size={14} color={C.deep} />
+                    <Text style={s.doneBadgeText}>ทำครบแล้ว</Text>
                   </View>
-                ))}
+                )}
+              </View>
+              <Text style={s.heroTitle}>{plan.title}</Text>
+              <Text style={s.heroSub}>
+                {ids.length} ท่า · {formatDuration(activeEst)}
+                {quick ? " (โหมดเร่งด่วน)" : ""}
+              </Text>
+              <Pressable
+                onPress={() => setScreen({ name: "player", ids, quick })}
+                style={({ pressed }) => [s.heroCta, pressed && { opacity: 0.88 }]}
+              >
+                <Ionicons name="play" size={22} color={C.onDark} />
+                <Text style={s.heroCtaText}>เริ่มฝึกท่าทาง</Text>
+              </Pressable>
+            </View>
+
+            <View style={s.modeCard}>
+              <View style={s.modeSeg}>
+                <Pressable
+                  onPress={() => setQuick(false)}
+                  style={[s.modeBtn, !quick && s.modeBtnActive]}
+                >
+                  <Text style={[s.modeBtnTitle, !quick && { color: C.deep }]}>โหมดปกติ</Text>
+                  <Text style={[s.modeBtnSub, !quick && { color: C.teal }]}>
+                    ครบเซต {formatDuration(normalEst)}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setQuick(true)}
+                  style={[s.modeBtn, quick && s.modeBtnActive]}
+                >
+                  <Text style={[s.modeBtnTitle, quick && { color: C.deep }]}>โหมดเร่งด่วน</Text>
+                  <Text style={[s.modeBtnSub, quick && { color: C.teal }]}>
+                    1 เซต {formatDuration(quickEst)}
+                  </Text>
+                </Pressable>
               </View>
             </View>
-            <Text style={s.section}>ท่าของวันนี้</Text>
-            {ids.map((id, i) => <ExerciseRow key={`${id}-${i}`} ex={exerciseById(id)} index={i} profile={profile} week={week}
-              onPress={() => setScreen({ name: "detail", id })} />)}
-            {!plan.walk && <View style={s.card}><Text style={s.cardTitle}>เดิน Zone 2</Text>
-              <Text style={s.muted}>เป้าหมายปัจจุบัน {profile.walkTargetMin} นาที</Text>
-              <View style={{ height: 10 }} /><Btn title="เริ่มเดิน" kind="soft" onPress={() => setScreen({ name: "walk" })} /></View>}
+
+            {plan.walk ? (
+              <View style={s.walkHeroCard}>
+                <View style={s.walkIconBox}>
+                  <Ionicons name="walk" size={26} color={C.blue} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.walkTitle}>เดินเร็ว Zone 2</Text>
+                  <Text style={s.walkSub}>
+                    เป้าปัจจุบัน {profile.walkTargetMin} นาที · เช็กลิสต์ล็อกความสูงก่อนเดิน
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => setScreen({ name: "walk" })}
+                  style={({ pressed }) => [s.walkStartBtn, pressed && { opacity: 0.85 }]}
+                >
+                  <Text style={s.walkStartText}>เริ่มเดิน</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {showWaistPrompt && (
+              <Pressable
+                onPress={() => setTab("progress")}
+                style={({ pressed }) => [s.waistCard, pressed && { opacity: 0.88 }]}
+              >
+                <View style={s.waistIcon}>
+                  <Ionicons name="resize-outline" size={22} color={C.amber} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.waistTitle}>วันจันทร์แล้ว อย่าลืมวัดรอบเอว</Text>
+                  <Text style={s.waistSub}>แตะเพื่อบันทึกและดูแนวโน้มประจำสัปดาห์</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color={C.amber} />
+              </Pressable>
+            )}
+
+            <View style={s.sectionHead}>
+              <Text style={s.sectionTitle}>รายการท่าฝึก</Text>
+              <Text style={s.sectionCount}>{ids.length} ท่า</Text>
+            </View>
+
+            {groups.map((g) => {
+              const accent = catAccent(g.blockId);
+              return (
+                <View key={g.blockId} style={s.groupWrap}>
+                  <View style={s.groupHeader}>
+                    <View style={[s.groupDot, { backgroundColor: accent.fg }]} />
+                    <Text style={s.groupTitle}>{g.title}</Text>
+                    <Text style={s.groupCount}>{g.exerciseIds.length}</Text>
+                  </View>
+                  {g.exerciseIds.map((id, idx) => (
+                    <ExerciseRow
+                      key={`${g.blockId}-${id}-${idx}`}
+                      ex={exerciseById(id)}
+                      index={idx}
+                      accent={accent}
+                      profile={profile}
+                      week={week}
+                      painCount={painCounts[id] ?? 0}
+                      onPress={() => setScreen({ name: "detail", id })}
+                    />
+                  ))}
+                </View>
+              );
+            })}
+
+            {!plan.walk && (
+              <View style={s.walkCompactCard}>
+                <View style={s.walkIconBox}>
+                  <Ionicons name="walk-outline" size={24} color={C.blue} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.walkCompactTitle}>อยากเดินเสริมวันนี้ไหม?</Text>
+                  <Text style={s.muted}>เดินเร็ว Zone 2 · เป้า {profile.walkTargetMin} นาที</Text>
+                </View>
+                <Pressable
+                  onPress={() => setScreen({ name: "walk" })}
+                  style={({ pressed }) => [s.walkCompactBtn, pressed && { opacity: 0.8 }]}
+                >
+                  <Text style={s.walkCompactBtnText}>เริ่มเดิน</Text>
+                </Pressable>
+              </View>
+            )}
           </>
         )}
 
         {tab === "library" && (
           <>
-            <Text style={s.h1}>คลังท่า</Text><Text style={s.muted}>12 ท่าหลัก · 13 รายการ แยกตามหมวด</Text>
-            {(Object.keys(CATEGORIES) as (keyof typeof CATEGORIES)[]).map((cat) => (
-              <View key={cat}><Text style={s.section}>{CATEGORIES[cat]}</Text>
-                {EXERCISES.filter((e) => e.category === cat).map((ex, i) => (
-                  <ExerciseRow key={ex.id} ex={ex} index={i} profile={profile} week={week} onPress={() => setScreen({ name: "detail", id: ex.id })} />
-                ))}</View>
-            ))}
+            <Text style={s.h1}>คลังท่า</Text>
+            <Text style={s.muted}>12 ท่าหลัก (13 รายการ) พร้อมคู่มือเดินเร็ว Zone 2</Text>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={s.filterRow}
+            >
+              {([
+                ["all", "ทั้งหมด (13)"],
+                ["release", "คลายกล้ามเนื้อ"],
+                ["core", "แกนกลาง"],
+                ["neck_shoulder", "คอและไหล่"],
+                ["strength", "เวท"],
+              ] as const).map(([key, label]) => {
+                const active = libFilter === key;
+                return (
+                  <Pressable
+                    key={key}
+                    onPress={() => setLibFilter(key)}
+                    style={[s.filterChip, active && s.filterChipActive]}
+                  >
+                    <Text style={[s.filterChipText, active && { color: C.onDark }]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {libFilter === "all" && (
+              <View style={s.libWalkCard}>
+                <View style={s.libWalkTop}>
+                  <View style={s.walkIconBox}>
+                    <Ionicons name="walk" size={26} color={C.blue} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.cardTitleNoMargin}>เดินเร็ว Zone 2</Text>
+                    <Text style={s.muted}>เป้าปัจจุบัน {profile.walkTargetMin} นาที · อ. / พฤ. / ส.</Text>
+                  </View>
+                </View>
+                <Text style={s.libWalkHint}>พูดเป็นประโยคสั้นได้ แต่ร้องเพลงไม่ไหว</Text>
+                <Pressable
+                  onPress={() => setShowWalkLock((v) => !v)}
+                  style={s.lockToggle}
+                >
+                  <Text style={s.lockToggleText}>เช็กลิสต์ “ล็อกความสูง” 4 ข้อ</Text>
+                  <Ionicons name={showWalkLock ? "chevron-up" : "chevron-down"} size={18} color={C.blue} />
+                </Pressable>
+                {showWalkLock && (
+                  <View style={s.lockMiniList}>
+                    {WALK.postureLock.map((item, idx) => (
+                      <View key={item} style={s.lockMiniItem}>
+                        <Text style={s.lockMiniNum}>{idx + 1}.</Text>
+                        <Text style={s.lockMiniText}>{item}</Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+                <Pressable
+                  onPress={() => setScreen({ name: "walk" })}
+                  style={({ pressed }) => [s.softBtn, { backgroundColor: C.blueBg, marginTop: 12 }, pressed && { opacity: 0.85 }]}
+                >
+                  <Ionicons name="walk" size={20} color={C.blue} />
+                  <Text style={[s.softBtnText, { color: C.blue }]}>เริ่มเดิน {profile.walkTargetMin} นาที</Text>
+                </Pressable>
+              </View>
+            )}
+
+            {filteredCategories.map((cat) => {
+              const accent = catAccent(cat);
+              const items = EXERCISES.filter((e) => e.category === cat);
+              return (
+                <View key={cat} style={s.groupWrap}>
+                  <View style={s.groupHeader}>
+                    <View style={[s.groupDot, { backgroundColor: accent.fg }]} />
+                    <Text style={s.groupTitle}>{CATEGORIES[cat]}</Text>
+                    <Text style={s.groupCount}>{items.length}</Text>
+                  </View>
+                  {items.map((ex, i) => (
+                    <ExerciseRow
+                      key={ex.id}
+                      ex={ex}
+                      index={i}
+                      accent={accent}
+                      profile={profile}
+                      week={week}
+                      painCount={painCounts[ex.id] ?? 0}
+                      onPress={() => setScreen({ name: "detail", id: ex.id })}
+                    />
+                  ))}
+                </View>
+              );
+            })}
           </>
         )}
 
-        {tab === "progress" && <Progress logs={logs} bodyLogs={bodyLogs} setBodyLogs={setBodyLogs} />}
-        {tab === "settings" && <Settings profile={profile} setProfile={setProfile}
-          onReset={() => Alert.alert("รีเซ็ตโปรแกรม?", "ประวัติและค่าที่บันทึกจะถูกลบทั้งหมด", [
-            { text: "ยกเลิก", style: "cancel" },
-            { text: "รีเซ็ต", style: "destructive", onPress: () => { setLogs([]); setBodyLogs([]); setProfile(defaultProfile()); } },
-          ])} />}
+        {tab === "progress" && (
+          <ProgressTab
+            logs={logs}
+            bodyLogs={bodyLogs}
+            setBodyLogs={setBodyLogs}
+            walkTargetMin={profile.walkTargetMin}
+            colors={C}
+          />
+        )}
+
+        {tab === "settings" && (
+          <Settings
+            profile={profile}
+            setProfile={setProfile}
+            logs={logs}
+            bodyLogs={bodyLogs}
+            onReset={() =>
+              Alert.alert("รีเซ็ตโปรแกรม?", "ประวัติการฝึกและค่าที่บันทึกไว้ทั้งหมดจะถูกลบ", [
+                { text: "ยกเลิก", style: "cancel" },
+                {
+                  text: "รีเซ็ต",
+                  style: "destructive",
+                  onPress: () => {
+                    setLogs([]);
+                    setBodyLogs([]);
+                    setProfile(defaultProfile());
+                    setQuick(false);
+                  },
+                },
+              ])
+            }
+          />
+        )}
       </ScrollView>
-      <View style={s.bottom}>
-        {([["today", "⌂", "วันนี้"], ["library", "▦", "คลังท่า"], ["progress", "↗", "ความคืบหน้า"], ["settings", "⚙", "ตั้งค่า"]] as [Tab, string, string][]).map(([t, icon, label]) => (
-          <Pressable key={t} onPress={() => setTab(t)} style={[s.navBtn, tab === t && s.navActive]}>
-            <Text style={[s.navIcon, tab === t && { color: C.teal }]}>{icon}</Text>
-            <Text style={[s.navLabel, tab === t && { color: C.teal }]}>{label}</Text>
-          </Pressable>
-        ))}
+
+      <View style={[s.tabBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+        {tabItems.map((item) => {
+          const active = tab === item.key;
+          return (
+            <Pressable
+              key={item.key}
+              onPress={() => setTab(item.key)}
+              style={[s.tabItem, active && s.tabItemActive]}
+            >
+              <Ionicons
+                name={active ? item.activeIcon : item.icon}
+                size={22}
+                color={active ? C.deep : C.muted}
+              />
+              <Text style={[s.tabLabel, active && { color: C.deep, fontWeight: "800" }]}>
+                {item.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
 }
 
-function ExerciseRow({ ex, index, profile, week, onPress }: { ex: Exercise; index: number; profile: Profile; week: number; onPress: () => void }) {
+function ExerciseRow({
+  ex,
+  index,
+  accent,
+  profile,
+  week,
+  painCount,
+  onPress,
+}: {
+  ex: Exercise;
+  index: number;
+  accent: { fg: string; bg: string };
+  profile: Profile;
+  week: number;
+  painCount: number;
+  onPress: () => void;
+}) {
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [s.exRow, pressed && { opacity: 0.85 }]}>
-      <View style={s.exNum}><Text style={s.exNumText}>{index + 1}</Text></View>
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [s.exRow, pressed && { opacity: 0.82 }]}
+    >
+      <View style={[s.exNum, { backgroundColor: accent.bg }]}>
+        <Text style={[s.exNumText, { color: accent.fg }]}>{index + 1}</Text>
+      </View>
       <View style={{ flex: 1 }}>
-        <Text style={s.exName}>{ex.nameTh}</Text><Text style={s.muted}>{ex.nameEn}</Text>
-        <View style={s.chips}><Chip text={summary(ex, profile, week)} />{equipmentLabels(ex, profile).map((x) => <Chip key={x} text={x} tone="gray" />)}</View>
-      </View><Text style={s.chevron}>›</Text>
+        <View style={s.exTitleLine}>
+          <Text style={s.exName} numberOfLines={2}>{ex.nameTh}</Text>
+          {painCount >= 2 && (
+            <Ionicons name="warning" size={16} color={C.red} style={{ marginTop: 3 }} />
+          )}
+        </View>
+        <Text style={s.exEn}>{ex.nameEn}</Text>
+        <View style={s.chips}>
+          <View style={[s.chip, { backgroundColor: accent.bg }]}>
+            <Text style={[s.chipText, { color: accent.fg }]}>{summary(ex, profile, week)}</Text>
+          </View>
+          {equipmentLabels(ex, profile).map((lbl) => (
+            <View key={lbl} style={[s.chip, { backgroundColor: C.cardSoft }]}>
+              <Text style={[s.chipText, { color: C.inkSoft }]}>{lbl}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={C.muted} style={{ marginTop: 10 }} />
     </Pressable>
   );
 }
 
 function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
+  const insets = useSafeAreaInsets();
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [accepted, setAccepted] = useState(false);
   const [dumbbell, setDumbbell] = useState(false);
   const [band, setBand] = useState(false);
   const [level, setLevel] = useState<"beginner" | "regular">("beginner");
+
+  const previewProfile = useMemo(() => {
+    const p = defaultProfile();
+    p.equipment = { dumbbell, band };
+    return p;
+  }, [dumbbell, band]);
+  const previewPullNames = pullExerciseIds(previewProfile).map((id) => exerciseById(id).nameTh).join(" + ");
+
+  const finish = () => {
+    const p = defaultProfile();
+    p.equipment = { dumbbell, band };
+    p.level = level;
+    p.walkTargetMin = level === "regular" ? WALK.startMin.regular : WALK.startMin.beginner;
+    p.disclaimerAcceptedAt = new Date().toISOString();
+    onDone(p);
+  };
+
   return (
-    <View style={s.root}><StatusBar style="dark" />
-      <ScrollView contentContainerStyle={s.page}>
-        <View style={[s.hero, { marginTop: 24 }]}>
-          <View style={s.heroCircle} />
-          <Text style={s.heroKicker}>POSTURECOACH</Text>
-          <Text style={s.heroTitle}>จัดท่าทางให้ตรง{"\n"}ทีละวัน</Text>
-          <Text style={s.heroSub}>ฝึก 12 ท่าหลักและเดินเร็ว Zone 2 ระหว่างฝึกแทบไม่ต้องจับมือถือ</Text>
+    <View style={s.root}>
+      <StatusBar style="dark" />
+      <View style={[s.obTop, { paddingTop: insets.top + 14 }]}>
+        <Text style={s.obStepText}>ขั้นตอน {step} / 3</Text>
+        <View style={s.obBarTrack}>
+          <View style={[s.obBarFill, { width: `${(step / 3) * 100}%` }]} />
         </View>
-        <View style={s.card}>
-          <Text style={s.cardTitle}>ก่อนเริ่ม</Text><Text style={s.body}>{DISCLAIMER}</Text>
-          <View style={s.switchRow}><Text style={[s.body, { flex: 1 }]}>ฉันเข้าใจและยอมรับเงื่อนไข</Text>
-            <Switch value={accepted} onValueChange={setAccepted} trackColor={{ true: C.teal }} /></View>
-        </View>
-        <View style={s.card}>
-          <Text style={s.cardTitle}>อุปกรณ์ที่มี</Text>
-          <View style={s.switchRow}><Text style={[s.body, { flex: 1 }]}>ดัมเบล</Text><Switch value={dumbbell} onValueChange={setDumbbell} trackColor={{ true: C.teal }} /></View>
-          <View style={s.switchRow}><Text style={[s.body, { flex: 1 }]}>ยางยืด</Text><Switch value={band} onValueChange={setBand} trackColor={{ true: C.teal }} /></View>
-          <Text style={[s.muted, { marginTop: 8 }]}>ไม่มีดัมเบลไม่เป็นไร แอปจะใช้ขวดน้ำ 1.5 ลิตรแทน</Text>
-        </View>
-        <View style={s.card}>
-          <Text style={s.cardTitle}>ระดับการเดิน</Text>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}><Btn title="มือใหม่ · 25 นาที" kind={level === "beginner" ? "primary" : "soft"} onPress={() => setLevel("beginner")} /></View>
-            <View style={{ flex: 1 }}><Btn title="เดินประจำ · 35 นาที" kind={level === "regular" ? "primary" : "soft"} onPress={() => setLevel("regular")} /></View>
-          </View>
-        </View>
-        <Btn title="เริ่มโปรแกรม" disabled={!accepted} onPress={() => {
-          const p = defaultProfile();
-          p.equipment = { dumbbell, band }; p.level = level;
-          p.walkTargetMin = level === "regular" ? WALK.startMin.regular : WALK.startMin.beginner;
-          p.disclaimerAcceptedAt = new Date().toISOString();
-          onDone(p);
-        }} />
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[s.obPage, { paddingBottom: 24 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {step === 1 && (
+          <>
+            <View style={s.hero}>
+              <View style={s.heroBlob1} />
+              <View style={s.heroBlob2} />
+              <Text style={s.heroKicker}>POSTURECOACH</Text>
+              <Text style={s.heroTitle}>จัดท่าทางให้ตรง{"\n"}ง่ายขึ้นทีละวัน</Text>
+              <Text style={s.heroSub}>
+                ฝึก 12 ท่าหลักและเดินเร็ว Zone 2 ออกแบบให้ฝึกตามได้โดยแทบไม่ต้องจับมือถือ
+              </Text>
+            </View>
+
+            <View style={s.highlightList}>
+              {([
+                ["volume-high-outline", "เสียงพูดภาษาไทยบอกคิว", "เปลี่ยนท่า นับจังหวะ และเตือนพักให้ครบ"],
+                ["timer-outline", "ตัวเลขนับถอยหลังขนาดใหญ่", "วางมือถือห่าง ๆ ก็มองเห็นชัดเจน"],
+                ["lock-closed-outline", "เก็บข้อมูลไว้ในเครื่องเท่านั้น", "ไม่ต้องล็อกอิน ไม่มีโฆษณา ใช้งานออฟไลน์ได้"],
+              ] as const).map(([icon, title, sub]) => (
+                <View key={title} style={s.highlightRow}>
+                  <View style={s.highlightIcon}>
+                    <Ionicons name={icon} size={22} color={C.teal} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.highlightTitle}>{title}</Text>
+                    <Text style={s.muted}>{sub}</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            <View style={s.card}>
+              <View style={s.disclaimerHead}>
+                <Ionicons name="shield-checkmark-outline" size={20} color={C.amber} />
+                <Text style={s.cardTitleNoMargin}>ข้อควรทราบก่อนเริ่ม</Text>
+              </View>
+              <Text style={s.body}>{DISCLAIMER}</Text>
+              <Pressable
+                onPress={() => setAccepted((v) => !v)}
+                style={[s.acceptBox, accepted && s.acceptBoxActive]}
+              >
+                <View style={[s.acceptCheck, accepted && s.acceptCheckActive]}>
+                  {accepted && <Ionicons name="checkmark" size={16} color={C.onDark} />}
+                </View>
+                <Text style={[s.acceptText, accepted && { color: C.deep, fontWeight: "800" }]}>
+                  ฉันอ่านเข้าใจและยอมรับเงื่อนไขด้านบน
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        )}
+
+        {step === 2 && (
+          <>
+            <Text style={s.h1}>อุปกรณ์ที่คุณมี</Text>
+            <Text style={[s.muted, { marginBottom: 16 }]}>
+              ไม่มีอุปกรณ์ก็ฝึกได้ครบ แอปจะปรับท่าและข้อความแนะนำให้ตรงกับของที่มี
+            </Text>
+
+            <Pressable
+              onPress={() => setDumbbell((v) => !v)}
+              style={[s.selectCard, dumbbell && s.selectCardActive]}
+            >
+              <View style={[s.selectIcon, dumbbell && { backgroundColor: C.teal }]}>
+                <Ionicons name="barbell-outline" size={26} color={dumbbell ? C.onDark : C.deep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.selectTitle}>ดัมเบล</Text>
+                <Text style={s.muted}>ถ้าไม่มี แอปจะแนะนำ “ขวดน้ำ 1.5 ลิตร” แทน</Text>
+              </View>
+              <Ionicons
+                name={dumbbell ? "checkmark-circle" : "ellipse-outline"}
+                size={26}
+                color={dumbbell ? C.teal : C.line}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setBand((v) => !v)}
+              style={[s.selectCard, band && s.selectCardActive]}
+            >
+              <View style={[s.selectIcon, band && { backgroundColor: C.teal }]}>
+                <Ionicons name="repeat-outline" size={26} color={band ? C.onDark : C.deep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.selectTitle}>ยางยืดออกกำลังกาย</Text>
+                <Text style={s.muted}>ช่วยฝึกท่าดึงหลังบนและเปิดสะบักได้ง่าย</Text>
+              </View>
+              <Ionicons
+                name={band ? "checkmark-circle" : "ellipse-outline"}
+                size={26}
+                color={band ? C.teal : C.line}
+              />
+            </Pressable>
+
+            <View style={s.previewCard}>
+              <Text style={s.previewKicker}>ตัวอย่างแผนที่คุณจะได้</Text>
+              <View style={s.previewRow}>
+                <Ionicons name="fitness-outline" size={18} color={C.deep} />
+                <Text style={s.previewText}>ท่าดึงหลังบน: {previewPullNames}</Text>
+              </View>
+              <View style={s.previewRow}>
+                <Ionicons name="water-outline" size={18} color={C.deep} />
+                <Text style={s.previewText}>
+                  {resolveText("อุปกรณ์ยกน้ำหนัก: {weight}", previewProfile)}
+                </Text>
+              </View>
+            </View>
+          </>
+        )}
+
+        {step === 3 && (
+          <>
+            <Text style={s.h1}>เลือกระดับเริ่มต้น</Text>
+            <Text style={[s.muted, { marginBottom: 16 }]}>
+              กำหนดเป้าหมายเดินเร็ว Zone 2 และจำนวนเซตเริ่มต้น ปรับเปลี่ยนทีหลังได้ตลอด
+            </Text>
+
+            <Pressable
+              onPress={() => setLevel("beginner")}
+              style={[s.selectCard, level === "beginner" && s.selectCardActive]}
+            >
+              <View style={[s.selectIcon, level === "beginner" && { backgroundColor: C.teal }]}>
+                <Ionicons name="walk-outline" size={26} color={level === "beginner" ? C.onDark : C.deep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.selectTitle}>มือใหม่ · เดิน 25 นาที</Text>
+                <Text style={s.muted}>เริ่มจากเซตและเวลาขั้นต่ำ ค่อย ๆ เพิ่มเวลาเดินสัปดาห์ละ 5 นาที</Text>
+              </View>
+              <Ionicons
+                name={level === "beginner" ? "checkmark-circle" : "ellipse-outline"}
+                size={26}
+                color={level === "beginner" ? C.teal : C.line}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setLevel("regular")}
+              style={[s.selectCard, level === "regular" && s.selectCardActive]}
+            >
+              <View style={[s.selectIcon, level === "regular" && { backgroundColor: C.teal }]}>
+                <Ionicons name="flash-outline" size={26} color={level === "regular" ? C.onDark : C.deep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.selectTitle}>เดินเป็นประจำ · เดิน 35 นาที</Text>
+                <Text style={s.muted}>เหมาะกับคนที่ออกกำลังกายอยู่แล้ว เริ่มที่จำนวนเซตและครั้งเต็มช่วง</Text>
+              </View>
+              <Ionicons
+                name={level === "regular" ? "checkmark-circle" : "ellipse-outline"}
+                size={26}
+                color={level === "regular" ? C.teal : C.line}
+              />
+            </Pressable>
+          </>
+        )}
       </ScrollView>
+
+      <View style={[s.stickyBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+        {step > 1 && (
+          <Pressable
+            onPress={() => setStep((prev) => (prev - 1) as 1 | 2 | 3)}
+            style={({ pressed }) => [s.stickySecondary, pressed && { opacity: 0.8 }]}
+          >
+            <Text style={s.stickySecondaryText}>ย้อนกลับ</Text>
+          </Pressable>
+        )}
+        <Pressable
+          disabled={step === 1 && !accepted}
+          onPress={() => {
+            if (step < 3) setStep((prev) => (prev + 1) as 1 | 2 | 3);
+            else finish();
+          }}
+          style={({ pressed }) => [
+            s.stickyPrimary,
+            (step === 1 && !accepted) && { opacity: 0.42 },
+            pressed && { opacity: 0.85 },
+          ]}
+        >
+          <Text style={s.stickyPrimaryText}>
+            {step < 3 ? "ถัดไป" : "เริ่มโปรแกรม"}
+          </Text>
+          <Ionicons name={step < 3 ? "arrow-forward" : "checkmark-circle"} size={20} color={C.onDark} />
+        </Pressable>
+      </View>
     </View>
   );
 }
 
-function Detail({ id, profile, week, painCount, onBack, onTry }: {
-  id: string; profile: Profile; week: number; painCount: number; onBack: () => void; onTry: () => void;
+function Detail({
+  id,
+  profile,
+  week,
+  painCount,
+  onBack,
+  onTry,
+}: {
+  id: string;
+  profile: Profile;
+  week: number;
+  painCount: number;
+  onBack: () => void;
+  onTry: () => void;
 }) {
+  const insets = useSafeAreaInsets();
+  const [speaking, setSpeaking] = useState(false);
   const ex = exerciseById(id);
-  const speak = () => { if (profile.settings.tts) Speech.speak(toSpeech(resolveText(ex.audio_cue, profile)), { language: "th-TH", rate: profile.settings.ttsRate }); };
+  const accent = catAccent(ex.category);
+  const tempoSummary = formatTempoSummary(ex.tempo);
+
+  useEffect(() => {
+    return () => { Speech.stop(); };
+  }, []);
+
+  const toggleSpeak = () => {
+    if (speaking) {
+      Speech.stop();
+      setSpeaking(false);
+      return;
+    }
+    setSpeaking(true);
+    Speech.speak(toSpeech(resolveText(ex.audio_cue, profile)), {
+      language: "th-TH",
+      rate: profile.settings.ttsRate,
+      onDone: () => setSpeaking(false),
+      onStopped: () => setSpeaking(false),
+      onError: () => setSpeaking(false),
+    });
+  };
+
   return (
-    <View style={s.root}><StatusBar style="dark" />
-      <ScrollView contentContainerStyle={s.page}>
-        <Pressable onPress={onBack}><Text style={s.back}>‹ กลับ</Text></Pressable>
-        <Text style={s.h1}>{ex.nameTh}</Text><Text style={s.muted}>{ex.nameEn} · {CATEGORIES[ex.category]}</Text>
-        <View style={[s.chips, { marginVertical: 12 }]}><Chip text={summary(ex, profile, week)} />
-          {equipmentLabels(ex, profile).map((x) => <Chip key={x} text={`ต้องใช้: ${x}`} tone="cream" />)}</View>
-        {painCount >= 2 && <View style={[s.block, { backgroundColor: C.redBg }]}><Text style={[s.body, { color: C.red }]}>⚠ คุณเคยเจ็บจากท่านี้ {painCount} ครั้ง ควรปรึกษาผู้เชี่ยวชาญก่อนฝึกต่อ</Text></View>}
-        <View style={[s.block, { backgroundColor: C.amberBg }]}><Text style={s.blockTitle}>ท่าเริ่มต้น</Text><Text style={s.body}>{resolveText(ex.setup_cue, profile)}</Text></View>
-        <View style={s.block}><Text style={s.blockTitle}>วิธีทำ</Text>
-          {ex.steps.map((step, i) => <Text key={i} style={s.body}>{i + 1}. {resolveText(step, profile)}</Text>)}</View>
-        <View style={[s.block, { backgroundColor: C.blueBg }]}><Text style={s.blockTitle}>🔊 คิวเสียง</Text><Text style={s.body}>{resolveText(ex.audio_cue, profile)}</Text></View>
-        <View style={[s.block, { backgroundColor: C.greenBg }]}><Text style={s.blockTitle}>ควรรู้สึกที่</Text><Text style={s.body}>{ex.target_feel}</Text></View>
-        <View style={[s.block, { backgroundColor: C.redBg }]}><Text style={[s.blockTitle, { color: C.red }]}>ข้อควรระวัง</Text><Text style={[s.body, { color: C.red }]}>{ex.red_flag}</Text></View>
-        <View style={s.row}><View style={{ flex: 1 }}><Btn title="ฟังคิวเสียง" kind="soft" onPress={speak} /></View>
-          <View style={{ flex: 1 }}><Btn title="ลองท่านี้" onPress={onTry} /></View></View>
+    <View style={s.root}>
+      <StatusBar style="dark" />
+      <View style={[s.detailTopBar, { paddingTop: insets.top + 8 }]}>
+        <Pressable
+          onPress={() => { Speech.stop(); onBack(); }}
+          style={({ pressed }) => [s.backBtn, pressed && { opacity: 0.75 }]}
+        >
+          <Ionicons name="chevron-back" size={22} color={C.ink} />
+          <Text style={s.backBtnText}>กลับ</Text>
+        </Pressable>
+        <View style={[s.chip, { backgroundColor: accent.bg }]}>
+          <Text style={[s.chipText, { color: accent.fg }]}>{CATEGORIES[ex.category]}</Text>
+        </View>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[s.detailPage, { paddingBottom: Math.max(insets.bottom + 98, 112) }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={s.card}>
+          <Text style={s.detailTitle}>{ex.nameTh}</Text>
+          <Text style={s.exEn}>{ex.nameEn}</Text>
+          <View style={[s.chips, { marginTop: 12 }]}>
+            <View style={[s.chip, { backgroundColor: accent.bg }]}>
+              <Text style={[s.chipText, { color: accent.fg }]}>{summary(ex, profile, week)}</Text>
+            </View>
+            <View style={[s.chip, { backgroundColor: C.cardSoft }]}>
+              <Text style={[s.chipText, { color: C.inkSoft }]}>พัก {ex.restSec} วิ</Text>
+            </View>
+            {equipmentLabels(ex, profile).map((x) => (
+              <View key={x} style={[s.chip, { backgroundColor: C.cream }]}>
+                <Text style={[s.chipText, { color: C.amber }]}>{x}</Text>
+              </View>
+            ))}
+          </View>
+          {tempoSummary && (
+            <View style={s.detailTempo}>
+              <Ionicons name="speedometer-outline" size={16} color={C.teal} />
+              <Text style={s.detailTempoText}>จังหวะ: {tempoSummary}</Text>
+            </View>
+          )}
+        </View>
+
+        {painCount >= 2 && (
+          <View style={[s.cueBox, { backgroundColor: C.redBg, borderColor: C.red }]}>
+            <View style={s.cueBoxHead}>
+              <Ionicons name="warning" size={20} color={C.red} />
+              <Text style={[s.cueBoxTitle, { color: C.red }]}>แจ้งเตือนอาการเจ็บ</Text>
+            </View>
+            <Text style={[s.body, { color: C.red }]}>
+              คุณเคยกดเจ็บจากท่านี้ {painCount} ครั้ง แนะนำให้ปรึกษาแพทย์หรือนักกายภาพบำบัดก่อนฝึกท่านี้ต่อครับ
+            </Text>
+          </View>
+        )}
+
+        <View style={[s.cueBox, { backgroundColor: C.amberBg, borderColor: C.line }]}>
+          <View style={s.cueBoxHead}>
+            <Ionicons name="body-outline" size={20} color={C.amber} />
+            <Text style={[s.cueBoxTitle, { color: C.amber }]}>1. ท่าเริ่มต้น</Text>
+          </View>
+          <Text style={s.body}>{resolveText(ex.setup_cue, profile)}</Text>
+        </View>
+
+        <View style={[s.cueBox, { backgroundColor: C.card, borderColor: C.line }]}>
+          <View style={s.cueBoxHead}>
+            <Ionicons name="layers-outline" size={20} color={C.deep} />
+            <Text style={[s.cueBoxTitle, { color: C.deep }]}>2. วิธีทำทีละขั้น</Text>
+          </View>
+          <View style={{ gap: 10, marginTop: 4 }}>
+            {ex.steps.map((st, i) => (
+              <View key={i} style={s.stepRow}>
+                <View style={s.stepBadge}>
+                  <Text style={s.stepBadgeText}>{i + 1}</Text>
+                </View>
+                <Text style={[s.body, { flex: 1 }]}>{resolveText(st, profile)}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+
+        <View style={[s.cueBox, { backgroundColor: C.blueBg, borderColor: C.line }]}>
+          <View style={s.cueBoxHeadBetween}>
+            <View style={s.cueBoxHead}>
+              <Ionicons name="volume-high-outline" size={20} color={C.blue} />
+              <Text style={[s.cueBoxTitle, { color: C.blue }]}>3. คิวเสียงระหว่างฝึก</Text>
+            </View>
+            <Pressable onPress={toggleSpeak} style={s.miniSpeakBtn}>
+              <Ionicons name={speaking ? "stop" : "volume-high"} size={16} color={C.blue} />
+              <Text style={s.miniSpeakText}>{speaking ? "หยุด" : "ฟัง"}</Text>
+            </Pressable>
+          </View>
+          <Text style={s.body}>{resolveText(ex.audio_cue, profile)}</Text>
+        </View>
+
+        <View style={[s.cueBox, { backgroundColor: C.greenBg, borderColor: C.line }]}>
+          <View style={s.cueBoxHead}>
+            <Ionicons name="checkmark-circle-outline" size={20} color={C.green} />
+            <Text style={[s.cueBoxTitle, { color: C.green }]}>4. ควรรู้สึกที่</Text>
+          </View>
+          <Text style={s.body}>{ex.target_feel}</Text>
+        </View>
+
+        <View style={[s.cueBox, { backgroundColor: C.redBg, borderColor: C.red }]}>
+          <View style={s.cueBoxHead}>
+            <Ionicons name="warning-outline" size={20} color={C.red} />
+            <Text style={[s.cueBoxTitle, { color: C.red }]}>5. ข้อควรระวัง</Text>
+          </View>
+          <Text style={[s.body, { color: C.red }]}>{ex.red_flag}</Text>
+        </View>
       </ScrollView>
+
+      <View style={[s.stickyBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <Pressable
+          onPress={toggleSpeak}
+          style={({ pressed }) => [s.stickySecondary, { flex: 1 }, pressed && { opacity: 0.8 }]}
+        >
+          <Ionicons name={speaking ? "stop" : "volume-high"} size={20} color={C.deep} />
+          <Text style={s.stickySecondaryText}>{speaking ? "หยุดเสียง" : "ฟังคิวเสียง"}</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => { Speech.stop(); onTry(); }}
+          style={({ pressed }) => [s.stickyPrimary, { flex: 1.2 }, pressed && { opacity: 0.85 }]}
+        >
+          <Ionicons name="play" size={20} color={C.onDark} />
+          <Text style={s.stickyPrimaryText}>ลองท่านี้</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
 
-function Progress({ logs, bodyLogs, setBodyLogs }: {
-  logs: SessionLog[]; bodyLogs: BodyLog[]; setBodyLogs: React.Dispatch<React.SetStateAction<BodyLog[]>>;
-}) {
-  const [waist, setWaist] = useState(""); const [weight, setWeight] = useState("");
-  const walks = logs.filter((l) => l.kind === "walk");
-  const maxWalk = Math.max(1, ...walks.slice(0, 8).map((l) => l.walkMinutes ?? 0));
-  return (
-    <>
-      <Text style={s.h1}>ความคืบหน้า</Text><Text style={s.muted}>ดูต่อเนื่อง ไม่ต้องสมบูรณ์แบบทุกวัน</Text>
-      <View style={[s.row, { marginTop: 14 }]}>
-        <View style={s.stat}><Text style={s.statNum}>{streakDays(logs)}</Text><Text style={s.muted}>วันต่อเนื่อง</Text></View>
-        <View style={s.stat}><Text style={s.statNum}>{logs.filter((l) => l.kind === "workout").length}</Text><Text style={s.muted}>ครั้งที่ฝึก</Text></View>
-        <View style={s.stat}><Text style={s.statNum}>{walks.reduce((a, l) => a + (l.walkMinutes ?? 0), 0)}</Text><Text style={s.muted}>นาทีเดินรวม</Text></View>
-      </View>
-      <View style={s.card}><Text style={s.cardTitle}>บันทึกรอบเอว / น้ำหนัก</Text>
-        <View style={s.row}>
-          <TextInput style={s.input} placeholder="รอบเอว (ซม.)" keyboardType="decimal-pad" value={waist} onChangeText={setWaist} />
-          <TextInput style={s.input} placeholder="น้ำหนัก (กก.)" keyboardType="decimal-pad" value={weight} onChangeText={setWeight} />
-        </View><View style={{ height: 10 }} />
-        <Btn title="บันทึกวันนี้" kind="soft" onPress={() => {
-          const w = parseFloat(waist), kg = parseFloat(weight);
-          if (!w && !kg) return;
-          setBodyLogs((x) => [{ date: todayKey(), waistCm: w || undefined, weightKg: kg || undefined }, ...x.filter((b) => b.date !== todayKey())]);
-          setWaist(""); setWeight("");
-        }} />
-        {bodyLogs.slice(0, 5).map((b) => <Text key={b.date} style={[s.body, { marginTop: 8 }]}>{b.date} · {b.waistCm ? `เอว ${b.waistCm} ซม. ` : ""}{b.weightKg ? `หนัก ${b.weightKg} กก.` : ""}</Text>)}
-      </View>
-      <View style={s.card}><Text style={s.cardTitle}>เวลาเดินล่าสุด</Text>
-        {walks.length === 0 ? <Text style={s.muted}>ยังไม่มีบันทึกการเดิน</Text> : walks.slice(0, 8).map((l) => (
-          <View key={l.id} style={s.barRow}><Text style={s.barLabel}>{l.date.slice(5)}</Text>
-            <View style={s.barTrack}><View style={[s.barFill, { width: `${((l.walkMinutes ?? 0) / maxWalk) * 100}%` }]} /></View>
-            <Text style={s.barValue}>{l.walkMinutes} น.</Text></View>
-        ))}</View>
-      <View style={s.card}><Text style={s.cardTitle}>ประวัติ</Text>
-        {logs.length === 0 ? <Text style={s.muted}>เริ่มฝึกครั้งแรก แล้วประวัติจะมาอยู่ตรงนี้</Text> : logs.slice(0, 20).map((l) => (
-          <View key={l.id} style={s.logRow}>
-            <Text style={s.body}>{l.kind === "walk" ? "🚶 เดิน Zone 2" : "🏋 ฝึกท่าทาง"} · {l.date}</Text>
-            <Text style={s.muted}>{Math.round(l.durationSec / 60)} นาที{l.completed ? " · ครบ ✓" : ""}{l.painExIds.length ? ` · เจ็บ ${l.painExIds.length} ท่า` : ""}</Text>
-          </View>
-        ))}</View>
-    </>
-  );
-}
-
-function Settings({ profile, setProfile, onReset }: {
-  profile: Profile; setProfile: React.Dispatch<React.SetStateAction<Profile>>; onReset: () => void;
+function Settings({
+  profile,
+  setProfile,
+  logs,
+  bodyLogs,
+  onReset,
+}: {
+  profile: Profile;
+  setProfile: React.Dispatch<React.SetStateAction<Profile>>;
+  logs: SessionLog[];
+  bodyLogs: BodyLog[];
+  onReset: () => void;
 }) {
   const set = (patch: Partial<Profile>) => setProfile((p) => ({ ...p, ...patch }));
-  const setSetting = (patch: Partial<Profile["settings"]>) => setProfile((p) => ({ ...p, settings: { ...p.settings, ...patch } }));
-  const Row = ({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) => (
-    <View style={s.switchRow}><Text style={[s.body, { flex: 1 }]}>{label}</Text><Switch value={value} onValueChange={onChange} trackColor={{ true: C.teal }} /></View>
+  const setSetting = (patch: Partial<Profile["settings"]>) =>
+    setProfile((p) => ({ ...p, settings: { ...p.settings, ...patch } }));
+
+  const ToggleRow = ({
+    label,
+    sub,
+    value,
+    onChange,
+    last,
+  }: {
+    label: string;
+    sub?: string;
+    value: boolean;
+    onChange: (v: boolean) => void;
+    last?: boolean;
+  }) => (
+    <View style={[s.toggleRow, last && { borderBottomWidth: 0, paddingBottom: 2 }]}>
+      <View style={{ flex: 1 }}>
+        <Text style={s.toggleLabel}>{label}</Text>
+        {sub ? <Text style={s.toggleSub}>{sub}</Text> : null}
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onChange}
+        trackColor={{ false: C.line, true: C.teal }}
+        thumbColor={C.card}
+      />
+    </View>
   );
+
+  const handleExport = async () => {
+    try {
+      const json = buildExportJson(profile, logs, bodyLogs);
+      await Share.share({
+        title: "ข้อมูลสำรอง PostureCoach",
+        message: json,
+      });
+    } catch {
+      Alert.alert("ส่งออกไม่สำเร็จ", "กรุณาลองใหม่อีกครั้ง");
+    }
+  };
+
+  const testVoice = () => {
+    Speech.stop();
+    Speech.speak(toSpeech("ยืดกระหม่อม เก็บคาง กดไหล่ แขม่วพุงเบา ๆ พร้อมฝึกครับ"), {
+      language: "th-TH",
+      rate: profile.settings.ttsRate,
+    });
+  };
+
+  const rates = [
+    { value: 0.85, label: "ช้า 0.85×" },
+    { value: 1, label: "ปกติ 1.0×" },
+    { value: 1.15, label: "เร็ว 1.15×" },
+  ];
+
   return (
     <>
-      <Text style={s.h1}>ตั้งค่า</Text><Text style={s.muted}>ปรับให้เข้ากับอุปกรณ์และร่างกายของคุณ</Text>
-      <View style={s.card}><Text style={s.cardTitle}>อุปกรณ์</Text>
-        <Row label="มีดัมเบล" value={profile.equipment.dumbbell} onChange={(v) => set({ equipment: { ...profile.equipment, dumbbell: v } })} />
-        <Row label="มียางยืด" value={profile.equipment.band} onChange={(v) => set({ equipment: { ...profile.equipment, band: v } })} />
-        <Text style={[s.muted, { marginTop: 8 }]}>ท่าดึงหลังบน: {profile.pullChoice === "auto" ? "เลือกอัตโนมัติตามอุปกรณ์" : profile.pullChoice}</Text>
-        <View style={[s.row, { marginTop: 10 }]}>
-          {(["auto", "band", "row", "both"] as const).map((choice) => (
-            <View key={choice} style={{ flex: 1 }}><Btn title={{ auto: "อัตโนมัติ", band: "ยาง", row: "ดัมเบล", both: "ทั้งคู่" }[choice]}
-              kind={profile.pullChoice === choice ? "primary" : "soft"} onPress={() => set({ pullChoice: choice })} /></View>
-          ))}</View>
-      </View>
-      <View style={s.card}><Text style={s.cardTitle}>เสียงและการสั่น</Text>
-        <Row label="เสียงพูดภาษาไทย" value={profile.settings.tts} onChange={(v) => setSetting({ tts: v })} />
-        <Row label="เสียงบี๊บ" value={profile.settings.sfx} onChange={(v) => setSetting({ sfx: v })} />
-        <Row label="สั่นเตือน" value={profile.settings.haptics} onChange={(v) => setSetting({ haptics: v })} />
-        <Row label="Quick mode เป็นค่าเริ่มต้น" value={profile.settings.quickDefault} onChange={(v) => setSetting({ quickDefault: v })} />
-        <Text style={[s.body, { marginTop: 12 }]}>เวลาเตรียมท่า: {profile.settings.prepSec} วินาที</Text>
-        <View style={[s.row, { marginTop: 8 }]}>
-          {[5, 10, 15, 20].map((sec) => <View key={sec} style={{ flex: 1 }}>
-            <Btn title={`${sec} วิ`} kind={profile.settings.prepSec === sec ? "primary" : "soft"} onPress={() => setSetting({ prepSec: sec })} /></View>)}
+      <Text style={s.h1}>ตั้งค่า</Text>
+      <Text style={[s.muted, { marginBottom: 14 }]}>ปรับให้เหมาะกับอุปกรณ์และจังหวะการฝึกของคุณ</Text>
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>อุปกรณ์และโปรแกรม</Text>
+        <ToggleRow
+          label="มีดัมเบล"
+          sub={profile.equipment.dumbbell ? "ใช้คำแนะนำดัมเบล" : "แนะนำขวดน้ำ 1.5 ลิตรแทน"}
+          value={profile.equipment.dumbbell}
+          onChange={(v) => set({ equipment: { ...profile.equipment, dumbbell: v } })}
+        />
+        <ToggleRow
+          label="มียางยืดออกกำลังกาย"
+          value={profile.equipment.band}
+          onChange={(v) => set({ equipment: { ...profile.equipment, band: v } })}
+        />
+
+        <Text style={s.settingLabel}>ท่าดึงหลังบน</Text>
+        <Text style={s.muted}>{PULL_DESC[profile.pullChoice]}</Text>
+        <View style={s.grid2}>
+          {(["auto", "band", "row", "both"] as const).map((choice) => {
+            const active = profile.pullChoice === choice;
+            return (
+              <Pressable
+                key={choice}
+                onPress={() => set({ pullChoice: choice })}
+                style={[s.gridOption, active && s.gridOptionActive]}
+              >
+                <Text style={[s.gridOptionText, active && { color: C.onDark }]}>
+                  {PULL_LABELS[choice]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <Text style={[s.settingLabel, { marginTop: 16 }]}>ระดับการฝึก</Text>
+        <View style={s.rowGap}>
+          <Pressable
+            onPress={() => set({ level: "beginner" })}
+            style={[s.pillChoice, profile.level === "beginner" && s.pillChoiceActive]}
+          >
+            <Text style={[s.pillChoiceText, profile.level === "beginner" && { color: C.onDark }]}>
+              มือใหม่
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => set({ level: "regular" })}
+            style={[s.pillChoice, profile.level === "regular" && s.pillChoiceActive]}
+          >
+            <Text style={[s.pillChoiceText, profile.level === "regular" && { color: C.onDark }]}>
+              เดินประจำ
+            </Text>
+          </Pressable>
         </View>
       </View>
-      <View style={s.card}><Text style={s.cardTitle}>โปรแกรม</Text>
-        <Text style={s.body}>เริ่มโปรแกรม {profile.programStartDate} · สัปดาห์ที่ {programWeek(profile.programStartDate)}</Text>
-        <Text style={s.body}>เป้าหมายเดิน {profile.walkTargetMin} นาที</Text>
-        <View style={{ height: 12 }} /><Btn title="รีเซ็ตโปรแกรม" kind="danger" onPress={onReset} />
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>เสียงและการฝึก</Text>
+        <ToggleRow
+          label="เสียงพูดภาษาไทย"
+          sub="อ่านคิวท่าและนับจังหวะระหว่างฝึก"
+          value={profile.settings.tts}
+          onChange={(v) => setSetting({ tts: v })}
+        />
+
+        <Text style={s.settingLabel}>ความเร็วเสียงพูด</Text>
+        <View style={s.rowGap}>
+          {rates.map((r) => {
+            const active = Math.abs(profile.settings.ttsRate - r.value) < 0.05;
+            return (
+              <Pressable
+                key={r.value}
+                onPress={() => setSetting({ ttsRate: r.value })}
+                style={[s.pillChoice, active && s.pillChoiceActive]}
+              >
+                <Text style={[s.pillChoiceText, active && { color: C.onDark }]}>{r.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <Pressable
+          onPress={testVoice}
+          style={({ pressed }) => [s.softBtn, { marginTop: 10 }, pressed && { opacity: 0.8 }]}
+        >
+          <Ionicons name="volume-high-outline" size={20} color={C.deep} />
+          <Text style={s.softBtnText}>ทดสอบเสียงพูด</Text>
+        </Pressable>
+
+        <View style={{ height: 6 }} />
+        <ToggleRow
+          label="สั่นเตือนจังหวะ"
+          value={profile.settings.haptics}
+          onChange={(v) => setSetting({ haptics: v })}
+        />
+        <ToggleRow
+          label="โหมดเร่งด่วนเป็นค่าเริ่มต้น"
+          sub="เปิดแอปมาแล้วตั้งค่า 1 เซตให้อัตโนมัติ"
+          value={profile.settings.quickDefault}
+          onChange={(v) => setSetting({ quickDefault: v })}
+        />
+        <ToggleRow
+          label="เปิดจอค้างระหว่างเดิน"
+          value={profile.settings.keepAwakeOnWalk !== false}
+          onChange={(v) => setSetting({ keepAwakeOnWalk: v })}
+          last
+        />
+
+        <Text style={[s.settingLabel, { marginTop: 14 }]}>
+          เวลาเตรียมตัวเปลี่ยนท่า: {profile.settings.prepSec} วินาที
+        </Text>
+        <View style={s.rowGap}>
+          {[5, 10, 15, 20].map((sec) => {
+            const active = profile.settings.prepSec === sec;
+            return (
+              <Pressable
+                key={sec}
+                onPress={() => setSetting({ prepSec: sec })}
+                style={[s.pillChoice, active && s.pillChoiceActive]}
+              >
+                <Text style={[s.pillChoiceText, active && { color: C.onDark }]}>{sec} วิ</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>ข้อมูลส่วนตัว</Text>
+        <View style={s.infoRow}>
+          <Text style={s.muted}>เริ่มโปรแกรม</Text>
+          <Text style={s.infoVal}>{formatThaiFullDate(profile.programStartDate)}</Text>
+        </View>
+        <View style={s.infoRow}>
+          <Text style={s.muted}>สัปดาห์ปัจจุบัน</Text>
+          <Text style={s.infoVal}>สัปดาห์ที่ {programWeek(profile.programStartDate)}</Text>
+        </View>
+        <View style={s.infoRow}>
+          <Text style={s.muted}>เป้าหมายเดิน Zone 2</Text>
+          <Text style={s.infoVal}>{profile.walkTargetMin} นาที</Text>
+        </View>
+
+        <Pressable
+          onPress={handleExport}
+          style={({ pressed }) => [s.softBtn, { marginTop: 14 }, pressed && { opacity: 0.8 }]}
+        >
+          <Ionicons name="share-outline" size={20} color={C.deep} />
+          <Text style={s.softBtnText}>ส่งออกข้อมูลสำรอง (JSON)</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={onReset}
+          style={({ pressed }) => [s.dangerBtn, { marginTop: 10 }, pressed && { opacity: 0.85 }]}
+        >
+          <Ionicons name="trash-outline" size={19} color={C.onDark} />
+          <Text style={s.dangerBtnText}>รีเซ็ตโปรแกรม</Text>
+        </Pressable>
+
+        <View style={s.privacyBox}>
+          <Ionicons name="lock-closed-outline" size={16} color={C.muted} />
+          <Text style={s.privacyText}>
+            ข้อมูลการฝึกและรอบเอวทั้งหมดเก็บในเครื่องนี้เท่านั้น ไม่มีการส่งออกนอกเครื่อง
+          </Text>
+        </View>
       </View>
     </>
-  );
-}
-
-function useCues(profile: Profile) {
-  const speak = (text: string, priority = false) => {
-    if (!profile.settings.tts) return;
-    if (priority) Speech.stop();
-    Speech.speak(toSpeech(resolveText(text, profile)), { language: "th-TH", rate: profile.settings.ttsRate });
-  };
-  const buzz = (kind: "light" | "success" | "warning" = "light") => {
-    if (!profile.settings.haptics) return;
-    if (kind === "success") Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    else if (kind === "warning") Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    else Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-  };
-  return { speak, buzz };
-}
-
-function Player({ ids, quick, profile, week, onExit, onSave }: {
-  ids: string[]; quick: boolean; profile: Profile; week: number;
-  onExit: () => void; onSave: (log: SessionLog) => void;
-}) {
-  useKeepAwake();
-  const { steps, estSec } = useMemo(() => buildSession({ exerciseIds: ids, profile, week, quick }), [ids, profile, week, quick]);
-  const [index, setIndex] = useState(0);
-  const [paused, setPaused] = useState(false);
-  const [finished, setFinished] = useState(false);
-  const [feeling, setFeeling] = useState<SessionLog["feeling"]>("ok");
-  const [guidedOverride, setGuidedOverride] = useState<boolean | null>(null);
-  const [painOpen, setPainOpen] = useState(false);
-  const [now, setNow] = useState(Date.now());
-  const startedAt = useRef(Date.now());
-  const stepStart = useRef(Date.now());
-  const pausedAt = useRef<number | null>(null);
-  const pausedMs = useRef(0);
-  const extraMs = useRef(0);
-  const cueKey = useRef("");
-  const done = useRef<Set<string>>(new Set());
-  const skipped = useRef<Set<string>>(new Set());
-  const pain = useRef<Set<string>>(new Set());
-  const { speak, buzz } = useCues(profile);
-  const step: SessionStep | undefined = steps[index];
-  const ex = step ? exerciseById(step.exId) : undefined;
-  const guided = step?.type === "reps" ? (guidedOverride ?? step.guided) : false;
-  const durationSec = !step ? 0
-    : step.type === "reps"
-      ? (guided ? step.reps * (ex?.tempo?.reduce((a, p) => a + p.sec, 0) ?? 3) : Infinity)
-      : step.sec + extraMs.current / 1000;
-  const elapsedSec = Math.max(0, ((pausedAt.current ?? now) - stepStart.current - pausedMs.current) / 1000);
-  const remainingSec = durationSec === Infinity ? elapsedSec : Math.max(0, durationSec - elapsedSec);
-
-  const goTo = (next: number) => {
-    if (next >= steps.length) { setFinished(true); speak("เยี่ยมมาก จบการฝึกวันนี้", true); buzz("success"); return; }
-    setIndex(Math.max(0, next));
-    stepStart.current = Date.now(); pausedMs.current = 0; extraMs.current = 0;
-    pausedAt.current = null; setPaused(false); setGuidedOverride(null); cueKey.current = "";
-  };
-  const completeStep = () => {
-    if (step && (step.type === "hold" || step.type === "reps")) done.current.add(step.exId);
-    goTo(index + 1);
-  };
-  const skipExercise = () => {
-    if (!step) return;
-    skipped.current.add(step.exId);
-    const next = steps.findIndex((s, i) => i > index && s.type === "prep");
-    goTo(next === -1 ? steps.length : next);
-  };
-  const togglePause = () => {
-    if (paused) {
-      if (pausedAt.current) pausedMs.current += Date.now() - pausedAt.current;
-      pausedAt.current = null; setPaused(false);
-    } else { pausedAt.current = Date.now(); setPaused(true); Speech.stop(); }
-  };
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, []);
-  useEffect(() => {
-    if (!step || !ex || finished) return;
-    if (step.type === "prep") speak(`ท่าต่อไป ${ex.nameTh} ${ex.setup_cue}`, true);
-    else if (step.type === "hold" || step.type === "reps") {
-      const side = step.side !== undefined && ex.sideLabels ? ex.sideLabels[step.side] : "";
-      speak(`เซต ${step.set} จาก ${step.totalSets} ${side} ${ex.audio_cue}`, true); buzz();
-    } else if (step.type === "switch") { speak("สลับข้าง", true); buzz(); }
-    else if (step.type === "rest") speak(`พัก ${step.sec} วินาที`, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index]);
-  useEffect(() => {
-    if (!step || !ex || paused || finished) return;
-    const key = `${index}:${Math.ceil(remainingSec)}`;
-    if (durationSec !== Infinity && remainingSec <= 3.05 && remainingSec > 0 && cueKey.current !== key) {
-      cueKey.current = key; buzz("light");
-    }
-    if (step.type === "prep" && ex.prep_end_cue && remainingSec <= 5.05 && remainingSec > 4.5 && cueKey.current !== `${index}:prep-end`) {
-      cueKey.current = `${index}:prep-end`; speak(ex.prep_end_cue, true);
-    }
-    if (step.type === "hold" && step.sec >= 20 && Math.abs(elapsedSec - step.sec / 2) < 0.3 && cueKey.current !== `${index}:half`) {
-      cueKey.current = `${index}:half`; speak(`ครึ่งทางแล้ว ${ex.target_feel}`);
-    }
-    if (durationSec !== Infinity && elapsedSec >= durationSec) completeStep();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [now]);
-
-  if (finished || !step || !ex) {
-    const total = new Set(ids).size;
-    const completed = done.current.size >= Math.ceil(total * 0.8);
-    return (
-      <View style={s.root}><ScrollView contentContainerStyle={s.page}>
-        <View style={[s.hero, { marginTop: 24 }]}><Text style={s.heroKicker}>จบการฝึก</Text>
-          <Text style={s.heroTitle}>เยี่ยมมาก 🎉</Text>
-          <Text style={s.heroSub}>ทำ {done.current.size}/{total} ท่า · ข้าม {skipped.current.size} ท่า{completed ? " · ครบเป้าวันนี้ ✓" : ""}</Text></View>
-        <View style={s.card}><Text style={s.cardTitle}>วันนี้รู้สึกอย่างไร</Text>
-          <View style={s.row}>
-            {([["easy", "ง่าย"], ["ok", "พอดี"], ["too_hard", "เหนื่อยเกิน"]] as const).map(([v, label]) => (
-              <View key={v} style={{ flex: 1 }}><Btn title={label} kind={feeling === v ? "primary" : "soft"} onPress={() => setFeeling(v)} /></View>
-            ))}</View></View>
-        <Btn title="บันทึกผล" onPress={() => onSave({
-          id: `${Date.now()}`, date: todayKey(), kind: "workout",
-          startedAt: new Date(startedAt.current).toISOString(), endedAt: new Date().toISOString(),
-          durationSec: Math.round((Date.now() - startedAt.current) / 1000), completed,
-          doneExIds: [...done.current], skippedExIds: [...skipped.current], painExIds: [...pain.current], feeling,
-        })} />
-        <View style={{ height: 10 }} /><Btn title="ออกโดยไม่บันทึก" kind="ghost" onPress={onExit} />
-      </ScrollView></View>
-    );
-  }
-
-  const guidedPos = step.type === "reps" && guided ? guidedPosition(elapsedSec * 1000, ex.tempo ?? [], step.reps) : null;
-  const phaseLabel = step.type === "prep" ? "เตรียมตัว" : step.type === "rest" ? "พัก" : step.type === "switch" ? "สลับข้าง"
-    : step.type === "hold" ? "ค้างไว้" : guided ? `${guidedPos?.phase ?? ""} · ครั้งที่ ${guidedPos?.rep ?? 1}/${step.reps}` : `ทำ ${step.reps} ครั้ง`;
-  const sideLabel = (step.type === "hold" || step.type === "reps") && step.side !== undefined && ex.sideLabels ? ex.sideLabels[step.side] : "";
-  const alternateLabel = ex.sides === "alternate" && guidedPos && ex.sideLabels ? ex.sideLabels[(guidedPos.rep - 1) % 2] : "";
-
-  return (
-    <View style={s.root}><StatusBar style="dark" />
-      <ScrollView contentContainerStyle={s.page}>
-        <View style={s.row}><Pressable onPress={() => Alert.alert("จบการฝึก?", "ผลรอบนี้จะไม่ถูกบันทึก", [
-          { text: "ฝึกต่อ", style: "cancel" }, { text: "จบ", style: "destructive", onPress: onExit }])}>
-          <Text style={s.back}>✕ จบ</Text></Pressable>
-          <Text style={[s.muted, { textAlign: "right" }]}>ประมาณ {formatDuration(estSec)}</Text></View>
-        <View style={s.progress}><View style={[s.progressFill, { width: `${((index + 1) / steps.length) * 100}%` }]} /></View>
-        {step.type === "prep" && step.blockTitle ? <Text style={[s.muted, { marginTop: 14 }]}>{step.blockTitle}</Text> : null}
-        <Text style={[s.h1, { marginTop: 10 }]}>{ex.nameTh}</Text>
-        <Text style={s.muted}>{(step.type === "hold" || step.type === "reps") ? `เซต ${step.set}/${step.totalSets}` : ""} {sideLabel || alternateLabel}</Text>
-        <Text style={s.phase}>{phaseLabel}</Text>
-        <Text style={s.timer}>{formatClock(remainingSec)}</Text>
-        <View style={[s.block, { backgroundColor: C.blueBg }]}><Text style={s.blockTitle}>🔊 {resolveText(ex.audio_cue, profile)}</Text>
-          <Text style={s.body}>{resolveText(ex.setup_cue, profile)}</Text></View>
-        <View style={[s.block, { backgroundColor: C.redBg }]}><Text style={[s.body, { color: C.red }]}>⚠ {ex.red_flag}</Text></View>
-        <View style={s.controls}>
-          <Pressable style={s.control} onPress={() => goTo(elapsedSec > 3 ? index : index - 1)}><Text style={s.controlText}>⏮ ย้อน</Text></Pressable>
-          <Pressable style={[s.control, s.controlPrimary]} onPress={togglePause}><Text style={[s.controlText, { color: "#fff" }]}>{paused ? "▶ เล่นต่อ" : "⏸ หยุด"}</Text></Pressable>
-          <Pressable style={s.control} onPress={completeStep}><Text style={s.controlText}>ถัดไป ⏭</Text></Pressable>
-        </View>
-        {step.type === "reps" && !guided && <><Btn title="✓ เสร็จเซต" onPress={completeStep} /><View style={{ height: 10 }} /></>}
-        <View style={s.row}>
-          {(step.type === "prep" || step.type === "rest") &&
-            <View style={{ flex: 1 }}><Btn title="+15 วิ" kind="soft" onPress={() => { extraMs.current += 15000; setNow(Date.now()); }} /></View>}
-          {step.type === "reps" &&
-            <View style={{ flex: 1 }}><Btn title={guided ? "นับเอง" : "นำจังหวะ"} kind="soft" onPress={() => { setGuidedOverride(!guided); stepStart.current = Date.now(); pausedMs.current = 0; }} /></View>}
-          <View style={{ flex: 1 }}><Btn title="ข้ามท่า" kind="soft" onPress={skipExercise} /></View>
-          <View style={{ flex: 1 }}><Btn title="เจ็บ" kind="danger" onPress={() => { pain.current.add(ex.id); if (!paused) togglePause(); setPainOpen(true); buzz("warning"); }} /></View>
-        </View>
-      </ScrollView>
-      <Modal visible={painOpen} transparent animationType="slide">
-        <View style={s.modal}><View style={s.sheet}>
-          <Text style={s.cardTitle}>หยุดก่อนนะครับ</Text>
-          <Text style={[s.body, { color: C.red }]}>{ex.red_flag}</Text>
-          <View style={{ height: 12 }} />
-          <Btn title="ทำต่อ" onPress={() => { setPainOpen(false); togglePause(); }} /><View style={{ height: 8 }} />
-          <Btn title="ข้ามท่านี้" kind="soft" onPress={() => { setPainOpen(false); skipExercise(); }} /><View style={{ height: 8 }} />
-          <Btn title="จบการฝึก" kind="ghost" onPress={() => { setPainOpen(false); setFinished(true); }} />
-        </View></View>
-      </Modal>
-    </View>
-  );
-}
-
-function WalkPlayer({ profile, onExit, onSave }: {
-  profile: Profile; onExit: () => void; onSave: (log: SessionLog) => void;
-}) {
-  useKeepAwake();
-  const [phase, setPhase] = useState<"lock" | "walk" | "rating">("lock");
-  const [checked, setChecked] = useState(0);
-  const [paused, setPaused] = useState(false);
-  const [now, setNow] = useState(Date.now());
-  const [feeling, setFeeling] = useState<SessionLog["feeling"]>("ok");
-  const startedAt = useRef(Date.now());
-  const walkStart = useRef(0);
-  const pausedAt = useRef<number | null>(null);
-  const pausedMs = useRef(0);
-  const spoken = useRef<Set<string>>(new Set());
-  const { speak, buzz } = useCues(profile);
-  const targetSec = profile.walkTargetMin * 60;
-  const elapsedSec = phase === "walk" ? Math.max(0, ((pausedAt.current ?? now) - walkStart.current - pausedMs.current) / 1000) : 0;
-  const cue = WALK.cues[Math.floor(elapsedSec / 300) % WALK.cues.length];
-
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
-  useEffect(() => {
-    if (phase !== "lock") return;
-    if (checked >= WALK.postureLock.length) return;
-    speak(WALK.postureLock[checked], checked === 0);
-    const t = setTimeout(() => setChecked((x) => x + 1), 6000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, checked]);
-  useEffect(() => {
-    if (phase !== "walk" || paused) return;
-    const marks: [string, number, string][] = [
-      ["half", targetSec / 2, "ครึ่งทางแล้ว เก่งมาก"],
-      ["last", targetSec - 60, "อีก 1 นาที"],
-      ["done", targetSec, "ครบเวลาแล้ว เดินช้าลง 2 ถึง 3 นาทีเพื่อคูลดาวน์"],
-    ];
-    for (const [key, at, text] of marks) {
-      if (elapsedSec >= at && !spoken.current.has(key)) { spoken.current.add(key); speak(text, true); buzz(key === "done" ? "success" : "light"); }
-    }
-    const cueMark = `cue-${Math.floor(elapsedSec / 300)}`;
-    if (elapsedSec > 5 && !spoken.current.has(cueMark)) { spoken.current.add(cueMark); speak(cue); }
-    if (elapsedSec >= targetSec) setPhase("rating");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [now]);
-
-  const beginWalk = () => { walkStart.current = Date.now(); startedAt.current = Date.now(); setPhase("walk"); speak(`เริ่มเดิน ${profile.walkTargetMin} นาที ${cue}`, true); };
-  const togglePause = () => {
-    if (paused) { if (pausedAt.current) pausedMs.current += Date.now() - pausedAt.current; pausedAt.current = null; setPaused(false); }
-    else { pausedAt.current = Date.now(); setPaused(true); Speech.stop(); }
-  };
-
-  return (
-    <View style={s.root}><StatusBar style="dark" />
-      <ScrollView contentContainerStyle={s.page}>
-        <Pressable onPress={onExit}><Text style={s.back}>✕ ออก</Text></Pressable>
-        <Text style={s.h1}>เดินเร็ว Zone 2</Text>
-        <Text style={s.muted}>พูดเป็นประโยคสั้นได้ แต่ร้องเพลงไม่ไหว</Text>
-        {phase === "lock" && <>
-          <Text style={s.section}>ล็อกความสูงก่อนเดิน</Text>
-          {WALK.postureLock.map((item, i) => (
-            <Pressable key={item} onPress={() => setChecked(Math.max(checked, i + 1))}
-              style={[s.check, i < checked && s.checkDone]}>
-              <View style={[s.checkBox, i < checked && { backgroundColor: C.green, borderColor: C.green }]}>
-                <Text style={{ color: "#fff", fontWeight: "900" }}>{i < checked ? "✓" : ""}</Text></View>
-              <Text style={[s.body, { flex: 1 }]}>{item}</Text>
-            </Pressable>
-          ))}
-          <View style={{ height: 12 }} />
-          <Btn title={checked >= WALK.postureLock.length ? `เริ่มเดิน ${profile.walkTargetMin} นาที` : "ข้ามไปเริ่มเดิน"} onPress={beginWalk} />
-        </>}
-        {phase === "walk" && <>
-          <Text style={s.phase}>{paused ? "หยุดชั่วคราว" : cue}</Text>
-          <Text style={s.timer}>{formatClock(targetSec - elapsedSec)}</Text>
-          <Text style={[s.muted, { textAlign: "center" }]}>เดินแล้ว {formatClock(elapsedSec)} จาก {profile.walkTargetMin} นาที</Text>
-          <View style={[s.progress, { marginVertical: 18 }]}><View style={[s.progressFill, { width: `${Math.min(100, elapsedSec / targetSec * 100)}%` }]} /></View>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}><Btn title={paused ? "▶ เดินต่อ" : "⏸ หยุด"} onPress={togglePause} /></View>
-            <View style={{ flex: 1 }}><Btn title="จบก่อนเวลา" kind="soft" onPress={() => setPhase("rating")} /></View>
-          </View>
-        </>}
-        {phase === "rating" && <>
-          <View style={[s.hero, { marginTop: 18 }]}><Text style={s.heroTitle}>เดินเสร็จแล้ว 🎉</Text>
-            <Text style={s.heroSub}>{Math.round(elapsedSec / 60)} นาที · เดินช้าลงเพื่อคูลดาวน์อีก 2–3 นาที</Text></View>
-          <View style={s.card}><Text style={s.cardTitle}>รู้สึกอย่างไร</Text>
-            <View style={s.row}>{([["easy", "ง่าย"], ["ok", "พอดี"], ["too_hard", "เหนื่อยเกิน"]] as const).map(([v, label]) => (
-              <View key={v} style={{ flex: 1 }}><Btn title={label} kind={feeling === v ? "primary" : "soft"} onPress={() => setFeeling(v)} /></View>
-            ))}</View></View>
-          <Btn title="บันทึกผลเดิน" onPress={() => onSave({
-            id: `${Date.now()}`, date: todayKey(), kind: "walk",
-            startedAt: new Date(startedAt.current).toISOString(), endedAt: new Date().toISOString(),
-            durationSec: Math.round(elapsedSec), completed: elapsedSec >= targetSec * 0.8,
-            doneExIds: [], skippedExIds: [], painExIds: [],
-            walkMinutes: Math.round(elapsedSec / 60), feeling,
-          })} />
-        </>}
-      </ScrollView>
-    </View>
   );
 }
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
-  page: { padding: 18, paddingTop: 54, paddingBottom: 112, maxWidth: 760, width: "100%", alignSelf: "center" },
-  center: { alignItems: "center", justifyContent: "center" },
-  header: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 16 },
-  logo: { width: 50, height: 50, borderRadius: 17, backgroundColor: C.deep, alignItems: "center", justifyContent: "center" },
-  logoText: { color: C.lime, fontSize: 27, fontWeight: "900" },
-  h1: { fontSize: 27, fontWeight: "900", color: C.ink, letterSpacing: -0.4 },
-  muted: { color: C.muted, fontSize: 14.5, lineHeight: 21 },
-  body: { color: C.ink, fontSize: 16.5, lineHeight: 25 },
-  streak: { backgroundColor: C.cream, borderRadius: 17, paddingHorizontal: 13, paddingVertical: 8, alignItems: "center" },
-  streakNum: { fontSize: 21, fontWeight: "900", color: C.deep },
-  streakLabel: { fontSize: 11, color: C.muted },
-  hero: { backgroundColor: C.deep, borderRadius: 28, padding: 24, overflow: "hidden", marginBottom: 14 },
-  heroCircle: { position: "absolute", width: 190, height: 190, borderRadius: 95, backgroundColor: "rgba(205,232,107,0.20)", right: -62, top: -78 },
-  heroCircle2: { width: 120, height: 120, borderRadius: 60, right: 62, top: 92, backgroundColor: "rgba(255,122,89,0.24)" },
-  heroKicker: { color: C.lime, fontWeight: "900", letterSpacing: 1.2, fontSize: 12.5 },
-  heroTitle: { color: "#fff", fontSize: 31, lineHeight: 39, fontWeight: "900", marginTop: 7 },
-  heroSub: { color: "#D9EDE4", fontSize: 16, marginTop: 7, lineHeight: 24 },
-  card: { backgroundColor: C.card, borderRadius: 24, padding: 19, marginVertical: 7, borderWidth: 1, borderColor: C.line },
-  cardTitle: { fontSize: 19, fontWeight: "900", color: C.ink, marginBottom: 9 },
-  section: { fontSize: 20, fontWeight: "900", color: C.ink, marginTop: 20, marginBottom: 9 },
-  btn: { backgroundColor: C.coral, borderRadius: 17, minHeight: 56, alignItems: "center", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 12 },
-  btnSoft: { backgroundColor: C.mint },
-  btnGhost: { backgroundColor: "transparent", borderWidth: 1, borderColor: C.line },
-  btnDanger: { backgroundColor: C.red },
-  btnText: { color: "#fff", fontWeight: "900", fontSize: 16, textAlign: "center" },
-  row: { flexDirection: "row", gap: 10, alignItems: "center" },
-  switchRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line },
-  week: { flexDirection: "row", gap: 6, marginTop: 15 },
-  day: { flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 14, paddingVertical: 9, alignItems: "center" },
-  dayToday: { backgroundColor: C.mint, borderColor: C.teal },
-  dayText: { fontWeight: "700", color: C.ink },
-  dayDot: { fontSize: 11, color: C.muted, marginTop: 2 },
-  exRow: { flexDirection: "row", gap: 13, backgroundColor: C.card, borderRadius: 21, padding: 16, marginVertical: 5, borderWidth: 1, borderColor: C.line, alignItems: "flex-start" },
-  exNum: { width: 44, height: 44, borderRadius: 15, backgroundColor: C.mint, alignItems: "center", justifyContent: "center" },
-  exNumText: { color: C.deep, fontWeight: "900", fontSize: 17 },
-  exName: { fontSize: 17.5, fontWeight: "800", color: C.ink, lineHeight: 24 },
-  chevron: { fontSize: 28, color: C.muted },
+  center: { alignItems: "center", justifyContent: "center", gap: 10 },
+  splashLogo: {
+    width: 72, height: 72, borderRadius: 24, backgroundColor: C.deep,
+    alignItems: "center", justifyContent: "center", marginBottom: 4,
+  },
+  page: { paddingHorizontal: 18, maxWidth: 740, width: "100%", alignSelf: "center" },
+  header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
+  headerMeta: { fontSize: 13.5, fontWeight: "700", color: C.teal },
+  brandTitle: { fontSize: 28, fontWeight: "800", color: C.ink, letterSpacing: -0.5, marginTop: 1 },
+  streakPill: {
+    flexDirection: "row", alignItems: "center", gap: 5,
+    backgroundColor: C.card, borderWidth: 1, borderColor: C.line,
+    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8,
+  },
+  streakNum: { fontSize: 19, fontWeight: "800", color: C.ink, fontVariant: ["tabular-nums"] },
+  streakLabel: { fontSize: 13, fontWeight: "700", color: C.muted },
+  weekCard: {
+    backgroundColor: C.card, borderRadius: 20, borderWidth: 1, borderColor: C.line,
+    padding: 10, marginBottom: 14,
+  },
+  weekRow: { flexDirection: "row", gap: 5 },
+  dayTile: {
+    flex: 1, borderRadius: 14, paddingVertical: 8, alignItems: "center", gap: 2,
+    backgroundColor: C.cardSoft,
+  },
+  dayTileToday: { backgroundColor: C.mint, borderWidth: 1, borderColor: C.teal },
+  dayTileSelected: { backgroundColor: C.deep },
+  dayLabel: { fontSize: 12.5, fontWeight: "800", color: C.ink },
+  dayTag: { fontSize: 10.5, fontWeight: "700", color: C.muted },
+  dayDotSlot: { height: 15, alignItems: "center", justifyContent: "center" },
+  todayDot: { width: 6, height: 6, borderRadius: 99 },
+  backTodayRow: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5,
+    marginTop: 8, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line,
+  },
+  backTodayText: { fontSize: 13, fontWeight: "700", color: C.teal },
+  hero: {
+    backgroundColor: C.deep, borderRadius: 28, padding: 22, overflow: "hidden", marginBottom: 12,
+  },
+  heroBlob1: {
+    position: "absolute", width: 200, height: 200, borderRadius: 100,
+    backgroundColor: C.heroBlob1, right: -64, top: -82,
+  },
+  heroBlob2: {
+    position: "absolute", width: 140, height: 140, borderRadius: 70,
+    backgroundColor: C.heroBlob2, right: 48, bottom: -68,
+  },
+  heroTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  heroKicker: { color: C.lime, fontWeight: "800", fontSize: 13 },
+  doneBadge: {
+    flexDirection: "row", alignItems: "center", gap: 4,
+    backgroundColor: C.lime, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999,
+  },
+  doneBadgeText: { fontSize: 12, fontWeight: "800", color: C.deep },
+  heroTitle: { color: C.onDark, fontSize: 29, lineHeight: 37, fontWeight: "800", marginTop: 6 },
+  heroSub: { color: C.onDarkSoft, fontSize: 15.5, marginTop: 4, lineHeight: 22 },
+  heroCta: {
+    backgroundColor: C.coral, borderRadius: 18, minHeight: 60, marginTop: 18,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+  },
+  heroCtaText: { color: C.onDark, fontSize: 18, fontWeight: "800" },
+  modeCard: { marginBottom: 12 },
+  modeSeg: {
+    flexDirection: "row", backgroundColor: C.cardSoft, borderRadius: 18,
+    borderWidth: 1, borderColor: C.line, padding: 4, gap: 4,
+  },
+  modeBtn: { flex: 1, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 8, alignItems: "center" },
+  modeBtnActive: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
+  modeBtnTitle: { fontSize: 14.5, fontWeight: "800", color: C.inkSoft },
+  modeBtnSub: { fontSize: 12.5, fontWeight: "600", color: C.muted, marginTop: 2 },
+  walkHeroCard: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    backgroundColor: C.blueBg, borderRadius: 22, borderWidth: 1, borderColor: C.blue,
+    padding: 15, marginBottom: 12,
+  },
+  walkIconBox: {
+    width: 48, height: 48, borderRadius: 16, backgroundColor: C.card,
+    alignItems: "center", justifyContent: "center",
+  },
+  walkTitle: { fontSize: 17, fontWeight: "800", color: C.ink },
+  walkSub: { fontSize: 13.5, color: C.inkSoft, lineHeight: 19, marginTop: 2 },
+  walkStartBtn: {
+    backgroundColor: C.blue, borderRadius: 14, minHeight: 46, paddingHorizontal: 14,
+    alignItems: "center", justifyContent: "center",
+  },
+  walkStartText: { color: C.onDark, fontSize: 14.5, fontWeight: "800" },
+  walkCompactCard: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    backgroundColor: C.card, borderRadius: 20, borderWidth: 1, borderColor: C.line,
+    padding: 14, marginTop: 12,
+  },
+  walkCompactTitle: { fontSize: 15.5, fontWeight: "800", color: C.ink },
+  walkCompactBtn: {
+    backgroundColor: C.blueBg, borderRadius: 13, minHeight: 44, paddingHorizontal: 14,
+    alignItems: "center", justifyContent: "center",
+  },
+  walkCompactBtnText: { color: C.blue, fontSize: 14, fontWeight: "800" },
+  waistCard: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    backgroundColor: C.amberBg, borderRadius: 20, borderWidth: 1, borderColor: C.amber,
+    padding: 14, marginBottom: 12,
+  },
+  waistIcon: {
+    width: 42, height: 42, borderRadius: 14, backgroundColor: C.card,
+    alignItems: "center", justifyContent: "center",
+  },
+  waistTitle: { fontSize: 15.5, fontWeight: "800", color: C.amber },
+  waistSub: { fontSize: 13, color: C.inkSoft, marginTop: 2 },
+  sectionHead: {
+    flexDirection: "row", alignItems: "baseline", justifyContent: "space-between",
+    marginTop: 8, marginBottom: 6,
+  },
+  sectionTitle: { fontSize: 20, fontWeight: "800", color: C.ink },
+  sectionCount: { fontSize: 13.5, fontWeight: "700", color: C.muted },
+  groupWrap: { marginBottom: 10 },
+  groupHeader: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10, marginBottom: 6 },
+  groupDot: { width: 10, height: 10, borderRadius: 99 },
+  groupTitle: { flex: 1, fontSize: 16, fontWeight: "800", color: C.inkSoft },
+  groupCount: { fontSize: 13, fontWeight: "700", color: C.muted },
+  exRow: {
+    flexDirection: "row", gap: 12, backgroundColor: C.card, borderRadius: 20,
+    padding: 14, marginVertical: 4, borderWidth: 1, borderColor: C.line, alignItems: "flex-start",
+  },
+  exNum: { width: 40, height: 40, borderRadius: 14, alignItems: "center", justifyContent: "center", marginTop: 2 },
+  exNumText: { fontSize: 16, fontWeight: "800" },
+  exTitleLine: { flexDirection: "row", alignItems: "flex-start", gap: 6 },
+  exName: { flex: 1, fontSize: 16.5, fontWeight: "800", color: C.ink, lineHeight: 23 },
+  exEn: { fontSize: 13, color: C.muted, marginTop: 1 },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 },
-  chip: { backgroundColor: C.mint, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
-  chipText: { color: C.deep, fontSize: 12.5, fontWeight: "800" },
-  bottom: { position: "absolute", left: 14, right: 14, bottom: 14, maxWidth: 720, alignSelf: "center", width: "92%", flexDirection: "row", backgroundColor: C.deep, borderRadius: 24, padding: 7 },
-  navBtn: { flex: 1, alignItems: "center", borderRadius: 18, paddingVertical: 8 },
-  navActive: { backgroundColor: "#fff" },
-  navIcon: { color: "#BFD8CC", fontSize: 20, lineHeight: 23 },
-  navLabel: { color: "#BFD8CC", fontSize: 12, fontWeight: "800" },
-  back: { color: C.teal, fontWeight: "900", fontSize: 17, paddingVertical: 9 },
-  block: { borderRadius: 19, padding: 16, marginVertical: 6, backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
-  blockTitle: { fontSize: 17, fontWeight: "900", color: C.ink, marginBottom: 5, lineHeight: 24 },
-  input: { flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 15, padding: 13, backgroundColor: "#fff", color: C.ink, fontSize: 16 },
-  stat: { flex: 1, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 20, padding: 15, alignItems: "center" },
-  statNum: { fontSize: 27, fontWeight: "900", color: C.deep },
-  barRow: { flexDirection: "row", alignItems: "center", gap: 9, marginVertical: 6 },
-  barLabel: { width: 48, color: C.muted, fontSize: 13 },
-  barTrack: { flex: 1, height: 12, backgroundColor: "#EDF1EE", borderRadius: 999, overflow: "hidden" },
-  barFill: { height: "100%", backgroundColor: C.teal, borderRadius: 999 },
-  barValue: { width: 48, textAlign: "right", fontWeight: "800", color: C.ink },
-  logRow: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line },
-  progress: { height: 10, backgroundColor: "#E4EAE5", borderRadius: 999, overflow: "hidden" },
-  progressFill: { height: "100%", backgroundColor: C.teal, borderRadius: 999 },
-  phase: { textAlign: "center", color: C.teal, fontWeight: "900", fontSize: 20, marginTop: 22 },
-  timer: { textAlign: "center", fontSize: 96, lineHeight: 108, fontWeight: "900", color: C.ink, letterSpacing: -3, fontVariant: ["tabular-nums"] },
-  controls: { flexDirection: "row", gap: 9, marginVertical: 14 },
-  control: { flex: 1, minHeight: 58, borderRadius: 17, borderWidth: 1, borderColor: C.line, backgroundColor: C.card, alignItems: "center", justifyContent: "center" },
-  controlPrimary: { backgroundColor: C.deep, borderColor: C.deep },
-  controlText: { fontWeight: "900", color: C.ink, fontSize: 16 },
-  modal: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)", justifyContent: "flex-end", padding: 14 },
-  sheet: { backgroundColor: "#fff", borderRadius: 26, padding: 21 },
-  check: { flexDirection: "row", gap: 12, alignItems: "flex-start", backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 18, padding: 15, marginVertical: 5 },
-  checkDone: { backgroundColor: C.greenBg, borderColor: "transparent" },
-  checkBox: { width: 29, height: 29, borderRadius: 10, borderWidth: 2, borderColor: C.teal, alignItems: "center", justifyContent: "center" },
+  chip: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  chipText: { fontSize: 12.5, fontWeight: "700" },
+  filterRow: { gap: 8, paddingVertical: 14 },
+  filterChip: {
+    paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999,
+    backgroundColor: C.card, borderWidth: 1, borderColor: C.line,
+  },
+  filterChipActive: { backgroundColor: C.deep, borderColor: C.deep },
+  filterChipText: { fontSize: 14, fontWeight: "700", color: C.inkSoft },
+  libWalkCard: {
+    backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.line,
+    padding: 16, marginBottom: 10,
+  },
+  libWalkTop: { flexDirection: "row", alignItems: "center", gap: 12 },
+  libWalkHint: { fontSize: 14, color: C.inkSoft, marginTop: 10 },
+  lockToggle: {
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+    backgroundColor: C.blueBg, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10,
+  },
+  lockToggleText: { fontSize: 14, fontWeight: "700", color: C.blue },
+  lockMiniList: { gap: 6, marginTop: 10, paddingHorizontal: 4 },
+  lockMiniItem: { flexDirection: "row", gap: 8 },
+  lockMiniNum: { fontSize: 13.5, fontWeight: "800", color: C.blue },
+  lockMiniText: { flex: 1, fontSize: 13.5, lineHeight: 20, color: C.inkSoft },
+  h1: { fontSize: 28, fontWeight: "800", color: C.ink, letterSpacing: -0.4 },
+  muted: { fontSize: 14.5, lineHeight: 21, color: C.muted },
+  body: { fontSize: 16, lineHeight: 24, color: C.ink },
+  card: {
+    backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.line,
+    padding: 18, marginBottom: 12,
+  },
+  cardTitle: { fontSize: 18, fontWeight: "800", color: C.ink, marginBottom: 10 },
+  cardTitleNoMargin: { fontSize: 17.5, fontWeight: "800", color: C.ink },
+  tabBar: {
+    position: "absolute", left: 0, right: 0, bottom: 0,
+    flexDirection: "row", backgroundColor: C.card,
+    borderTopWidth: 1, borderTopColor: C.line,
+    paddingTop: 8, paddingHorizontal: 10, gap: 4,
+  },
+  tabItem: {
+    flex: 1, alignItems: "center", justifyContent: "center",
+    paddingVertical: 7, borderRadius: 16, gap: 2,
+  },
+  tabItemActive: { backgroundColor: C.mint },
+  tabLabel: { fontSize: 11.5, fontWeight: "700", color: C.muted },
+  obTop: { paddingHorizontal: 18, paddingBottom: 12, gap: 8, maxWidth: 740, width: "100%", alignSelf: "center" },
+  obStepText: { fontSize: 13.5, fontWeight: "800", color: C.teal },
+  obBarTrack: { height: 7, backgroundColor: C.track, borderRadius: 999, overflow: "hidden" },
+  obBarFill: { height: "100%", backgroundColor: C.teal, borderRadius: 999 },
+  obPage: { paddingHorizontal: 18, maxWidth: 740, width: "100%", alignSelf: "center" },
+  highlightList: { gap: 10, marginBottom: 14 },
+  highlightRow: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.line, padding: 14,
+  },
+  highlightIcon: {
+    width: 44, height: 44, borderRadius: 14, backgroundColor: C.mint,
+    alignItems: "center", justifyContent: "center",
+  },
+  highlightTitle: { fontSize: 15.5, fontWeight: "800", color: C.ink },
+  disclaimerHead: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 },
+  acceptBox: {
+    flexDirection: "row", alignItems: "center", gap: 12, marginTop: 14,
+    padding: 14, borderRadius: 16, borderWidth: 1.5, borderColor: C.line, backgroundColor: C.cardSoft,
+  },
+  acceptBoxActive: { backgroundColor: C.mint, borderColor: C.teal },
+  acceptCheck: {
+    width: 26, height: 26, borderRadius: 8, borderWidth: 2, borderColor: C.muted,
+    alignItems: "center", justifyContent: "center",
+  },
+  acceptCheckActive: { backgroundColor: C.teal, borderColor: C.teal },
+  acceptText: { flex: 1, fontSize: 15, color: C.ink, fontWeight: "600" },
+  selectCard: {
+    flexDirection: "row", alignItems: "center", gap: 14,
+    backgroundColor: C.card, borderRadius: 20, borderWidth: 1.5, borderColor: C.line,
+    padding: 16, marginBottom: 12,
+  },
+  selectCardActive: { borderColor: C.teal, backgroundColor: C.mint },
+  selectIcon: {
+    width: 52, height: 52, borderRadius: 16, backgroundColor: C.cardSoft,
+    alignItems: "center", justifyContent: "center",
+  },
+  selectTitle: { fontSize: 17, fontWeight: "800", color: C.ink },
+  previewCard: {
+    backgroundColor: C.cream, borderRadius: 18, borderWidth: 1, borderColor: C.line,
+    padding: 15, gap: 8, marginTop: 4,
+  },
+  previewKicker: { fontSize: 13, fontWeight: "800", color: C.amber },
+  previewRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  previewText: { flex: 1, fontSize: 14.5, fontWeight: "700", color: C.ink },
+  stickyBar: {
+    flexDirection: "row", gap: 10, paddingHorizontal: 18, paddingTop: 12,
+    backgroundColor: C.card, borderTopWidth: 1, borderTopColor: C.line,
+  },
+  stickyPrimary: {
+    flex: 1.5, minHeight: 56, borderRadius: 17, backgroundColor: C.coral,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+  },
+  stickyPrimaryText: { color: C.onDark, fontSize: 17, fontWeight: "800" },
+  stickySecondary: {
+    flex: 1, minHeight: 56, borderRadius: 17, backgroundColor: C.mint,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
+  },
+  stickySecondaryText: { color: C.deep, fontSize: 16, fontWeight: "800" },
+  detailTopBar: {
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+    paddingHorizontal: 16, paddingBottom: 10, maxWidth: 740, width: "100%", alignSelf: "center",
+  },
+  backBtn: {
+    flexDirection: "row", alignItems: "center", gap: 2,
+    paddingHorizontal: 10, minHeight: 42, borderRadius: 999,
+    backgroundColor: C.card, borderWidth: 1, borderColor: C.line,
+  },
+  backBtnText: { fontSize: 15.5, fontWeight: "700", color: C.ink },
+  detailPage: { paddingHorizontal: 18, maxWidth: 740, width: "100%", alignSelf: "center" },
+  detailTitle: { fontSize: 25, lineHeight: 33, fontWeight: "800", color: C.ink },
+  detailTempo: {
+    flexDirection: "row", alignItems: "center", gap: 6,
+    marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line,
+  },
+  detailTempoText: { fontSize: 14, fontWeight: "700", color: C.teal },
+  cueBox: { borderRadius: 20, borderWidth: 1, padding: 16, marginBottom: 10, gap: 6 },
+  cueBoxHead: { flexDirection: "row", alignItems: "center", gap: 7 },
+  cueBoxHeadBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  cueBoxTitle: { fontSize: 16, fontWeight: "800" },
+  stepRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  stepBadge: {
+    width: 24, height: 24, borderRadius: 99, backgroundColor: C.mint,
+    alignItems: "center", justifyContent: "center", marginTop: 1,
+  },
+  stepBadgeText: { fontSize: 13, fontWeight: "800", color: C.deep },
+  miniSpeakBtn: {
+    flexDirection: "row", alignItems: "center", gap: 4,
+    backgroundColor: C.card, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999,
+  },
+  miniSpeakText: { fontSize: 13, fontWeight: "800", color: C.blue },
+  toggleRow: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line,
+  },
+  toggleLabel: { fontSize: 16, fontWeight: "700", color: C.ink },
+  toggleSub: { fontSize: 13, color: C.muted, marginTop: 2 },
+  settingLabel: { fontSize: 15, fontWeight: "800", color: C.ink, marginTop: 12, marginBottom: 6 },
+  grid2: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
+  gridOption: {
+    width: "48%", flexGrow: 1, minHeight: 50, borderRadius: 14,
+    backgroundColor: C.mint, alignItems: "center", justifyContent: "center", paddingHorizontal: 8,
+  },
+  gridOptionActive: { backgroundColor: C.deep },
+  gridOptionText: { fontSize: 14.5, fontWeight: "800", color: C.deep, textAlign: "center" },
+  rowGap: { flexDirection: "row", gap: 8 },
+  pillChoice: {
+    flex: 1, minHeight: 48, borderRadius: 14, backgroundColor: C.mint,
+    alignItems: "center", justifyContent: "center", paddingHorizontal: 6,
+  },
+  pillChoiceActive: { backgroundColor: C.deep },
+  pillChoiceText: { fontSize: 14, fontWeight: "800", color: C.deep, textAlign: "center" },
+  softBtn: {
+    minHeight: 56, borderRadius: 16, backgroundColor: C.mint,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+  },
+  softBtnText: { fontSize: 16, fontWeight: "800", color: C.deep },
+  dangerBtn: {
+    minHeight: 56, borderRadius: 16, backgroundColor: C.red,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+  },
+  dangerBtnText: { fontSize: 16, fontWeight: "800", color: C.onDark },
+  infoRow: {
+    flexDirection: "row", justifyContent: "space-between", alignItems: "center",
+    paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line,
+  },
+  infoVal: { fontSize: 15, fontWeight: "700", color: C.ink },
+  privacyBox: {
+    flexDirection: "row", alignItems: "flex-start", gap: 8,
+    marginTop: 14, padding: 12, borderRadius: 14, backgroundColor: C.cardSoft,
+  },
+  privacyText: { flex: 1, fontSize: 13, lineHeight: 19, color: C.muted },
 });

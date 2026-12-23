@@ -1,0 +1,30 @@
+export interface AppColors {
+  bg: string;
+  card: string;
+  cardSoft: string;
+  line: string;
+  ink: string;
+  inkSoft: string;
+  muted: string;
+  onDark: string;
+  onDarkSoft: string;
+  deep: string;
+  teal: string;
+  mint: string;
+  lime: string;
+  coral: string;
+  coralSoft: string;
+  cream: string;
+  green: string;
+  greenBg: string;
+  blue: string;
+  blueBg: string;
+  amber: string;
+  amberBg: string;
+  red: string;
+  redBg: string;
+  overlay: string;
+  heroBlob1: string;
+  heroBlob2: string;
+  track: string;
+}
