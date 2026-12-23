@@ -2,9 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EXERCISES, exerciseById } from "./data.ts";
 import {
-  buildSession, defaultProfile, equipmentLabels, guidedPosition,
-  planExerciseIds, pullExerciseIds, resolveText, toSpeech,
+  bodyLogDelta, buildExportJson, buildSession, dayPlanGroups, defaultProfile,
+  equipmentLabels, exerciseProgressInSession, formatTempoSummary, formatThaiShortDate,
+  guidedPosition, nextStepPreview, nextWalkTarget, planExerciseIds, programWeek,
+  pullExerciseIds, resolveText, shouldPromptMondayWaist, streakDays, toSpeech,
+  weekStripStatus,
 } from "./domain.ts";
+import type { SessionLog } from "./domain.ts";
+
+const makeLog = (overrides: Partial<SessionLog>): SessionLog => ({
+  id: overrides.id ?? "1",
+  date: overrides.date ?? "2026-12-21",
+  kind: overrides.kind ?? "workout",
+  startedAt: "2026-12-21T07:00:00.000Z",
+  endedAt: "2026-12-21T07:20:00.000Z",
+  durationSec: 1200,
+  completed: true,
+  doneExIds: [],
+  skippedExIds: [],
+  painExIds: [],
+  ...overrides,
+});
 
 test("library has 13 exercises", () => assert.equal(EXERCISES.length, 13));
 
@@ -29,6 +47,17 @@ test("pull choice covers equipment cases", () => {
   assert.deepEqual(pullExerciseIds(p), ["one_arm_row"]);
 });
 
+test("dayPlanGroups groups Monday with both equipment and Sunday rest day", () => {
+  const p = defaultProfile();
+  p.equipment = { dumbbell: true, band: true };
+  const mon = dayPlanGroups(new Date("2026-12-21T00:00:00"), p);
+  assert.deepEqual(mon.map((g) => g.blockId), ["release", "core", "neck_shoulder", "upper"]);
+  assert.deepEqual(mon[3].exerciseIds, ["lateral_raise", "band_pull_apart", "one_arm_row"]);
+  const sun = dayPlanGroups(new Date("2026-12-20T00:00:00"), p);
+  assert.deepEqual(sun.map((g) => g.blockId), ["release"]);
+  assert.equal(sun[0].exerciseIds.length, 2);
+});
+
 test("hip flexor switches sides and rests between sets", () => {
   const { steps } = buildSession({ exerciseIds: ["half_kneeling_hip_flexor"], profile: defaultProfile(), week: 1 });
   assert.deepEqual(steps.map((s) => s.type), ["prep", "hold", "switch", "hold", "rest", "hold", "switch", "hold"]);
@@ -43,6 +72,33 @@ test("quick mode makes every exercise one set and shorter", () => {
   assert.ok(quick.steps.every((s) => !("totalSets" in s) || s.totalSets === 1));
 });
 
+test("exerciseProgressInSession and nextStepPreview track session flow", () => {
+  const { steps } = buildSession({
+    exerciseIds: ["doorway_chest_stretch", "stomach_vacuum"],
+    profile: defaultProfile(),
+    week: 1,
+  });
+  assert.deepEqual(exerciseProgressInSession(steps, 0), { current: 1, total: 2 });
+  const restIdx = steps.findIndex((s) => s.type === "rest");
+  assert.deepEqual(nextStepPreview(steps, restIdx), {
+    kind: "same_exercise",
+    exId: "doorway_chest_stretch",
+    set: 2,
+    totalSets: 2,
+    side: undefined,
+  });
+  const secondPrepIdx = steps.findIndex((s, i) => i > 0 && s.type === "prep");
+  assert.deepEqual(exerciseProgressInSession(steps, secondPrepIdx), { current: 2, total: 2 });
+  assert.deepEqual(nextStepPreview(steps, secondPrepIdx - 1), {
+    kind: "next_exercise",
+    exId: "stomach_vacuum",
+    set: 1,
+    totalSets: 3,
+    side: undefined,
+  });
+  assert.equal(nextStepPreview(steps, steps.length - 1), null);
+});
+
 test("alternate reps are doubled and guided chin tucks finish", () => {
   const { steps } = buildSession({ exerciseIds: ["dead_bug"], profile: defaultProfile(), week: 1 });
   const reps = steps.find((s) => s.type === "reps");
@@ -53,4 +109,87 @@ test("alternate reps are doubled and guided chin tucks finish", () => {
 
 test("speech text expands symbols", () => {
   assert.equal(toSpeech("งอศอก 90° ค้าง 5 วิ"), "งอศอก 90 องศา ค้าง 5 วินาที");
+});
+
+test("weekStripStatus returns Mon-Sun with workout and walk flags", () => {
+  const wed = new Date("2026-12-23T12:00:00");
+  const logs: SessionLog[] = [
+    makeLog({ id: "w1", date: "2026-12-21", kind: "workout", completed: true }),
+    makeLog({ id: "wk1", date: "2026-12-22", kind: "walk", completed: true, walkMinutes: 25 }),
+    makeLog({ id: "inc", date: "2026-12-23", kind: "workout", completed: false }),
+  ];
+  const strip = weekStripStatus(logs, wed);
+  assert.equal(strip.length, 7);
+  assert.deepEqual(strip.map((d) => d.dayOfWeek), [1, 2, 3, 4, 5, 6, 0]);
+  assert.equal(strip[0].hasWorkout, true);
+  assert.equal(strip[0].completed, true);
+  assert.equal(strip[1].hasWalk, true);
+  assert.equal(strip[2].isToday, true);
+  assert.equal(strip[2].completed, false);
+});
+
+test("date formatting, tempo summary, Monday waist prompt, bodyLogDelta, and export JSON", () => {
+  assert.equal(formatThaiShortDate("2026-12-22"), "22 ธ.ค.");
+  assert.equal(formatThaiShortDate("2026-01-05"), "5 ม.ค.");
+  assert.equal(formatTempoSummary(exerciseById("glute_bridge").tempo), "ยก 1 วิ · บีบค้าง 2 วิ · ลง 2 วิ");
+  assert.equal(formatTempoSummary(undefined), null);
+
+  const monday = new Date("2026-12-21T09:00:00");
+  const tuesday = new Date("2026-12-22T09:00:00");
+  assert.equal(shouldPromptMondayWaist([], monday), true);
+  assert.equal(shouldPromptMondayWaist([{ date: "2026-12-21", waistCm: 84 }], monday), false);
+  assert.equal(shouldPromptMondayWaist([], tuesday), false);
+
+  const delta = bodyLogDelta([
+    { date: "2026-12-21", waistCm: 83.2, weightKg: 70.4 },
+    { date: "2026-12-14", waistCm: 84.0, weightKg: 71.0 },
+  ]);
+  assert.equal(delta.waistDiff, -0.8);
+  assert.equal(delta.weightDiff, -0.6);
+
+  const p = defaultProfile(monday);
+  const json = JSON.parse(buildExportJson(p, [makeLog({})], [{ date: "2026-12-21", waistCm: 83.2 }]));
+  assert.equal(json.app, "PostureCoach");
+  assert.equal(json.version, 1);
+  assert.equal(json.logs.length, 1);
+  assert.equal(json.bodyLogs.length, 1);
+});
+
+test("programWeek and nextWalkTarget handle progression rules cleanly", () => {
+  assert.equal(programWeek("2026-12-07", new Date("2026-12-21T00:00:00")), 3);
+  const base = defaultProfile(new Date("2026-12-07T00:00:00"));
+  const goodWalks: SessionLog[] = [
+    makeLog({ id: "1", date: "2026-12-08", kind: "walk", walkMinutes: 25, feeling: "ok" }),
+    makeLog({ id: "2", date: "2026-12-10", kind: "walk", walkMinutes: 25, feeling: "easy" }),
+  ];
+  const progressed = nextWalkTarget(base, goodWalks, 2);
+  assert.equal(progressed.walkTargetMin, 30);
+  assert.equal(progressed.lastProgressedWeek, 2);
+  // Idempotent in same week
+  assert.equal(nextWalkTarget(progressed, goodWalks, 2).walkTargetMin, 30);
+
+  // Too hard prevents progression
+  const hardWalks: SessionLog[] = [
+    makeLog({ id: "1", date: "2026-12-08", kind: "walk", walkMinutes: 25, feeling: "ok" }),
+    makeLog({ id: "2", date: "2026-12-10", kind: "walk", walkMinutes: 25, feeling: "too_hard" }),
+  ];
+  assert.equal(nextWalkTarget(base, hardWalks, 2).walkTargetMin, 25);
+
+  // Fewer than 2 walks prevents progression
+  assert.equal(nextWalkTarget(base, [goodWalks[0]], 2).walkTargetMin, 25);
+
+  // Caps at 45
+  const nearMax = { ...base, walkTargetMin: 45, lastProgressedWeek: 1 };
+  assert.equal(nextWalkTarget(nearMax, goodWalks, 2).walkTargetMin, 45);
+});
+
+test("streakDays counts consecutive days and Sunday does not break streak", () => {
+  // 2026-12-21 is Monday; 2026-12-20 is Sunday; 2026-12-19 is Saturday; 2026-12-18 is Friday
+  const logs: SessionLog[] = [
+    makeLog({ id: "1", date: "2026-12-21", completed: true }),
+    makeLog({ id: "2", date: "2026-12-19", completed: true }),
+    makeLog({ id: "3", date: "2026-12-18", completed: true }),
+  ];
+  assert.equal(streakDays(logs, new Date("2026-12-21T10:00:00")), 3);
+  assert.equal(streakDays(logs, new Date("2026-12-22T10:00:00")), 3);
 });
