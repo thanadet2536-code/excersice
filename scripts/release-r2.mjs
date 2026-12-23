@@ -98,12 +98,14 @@ const apkCmd = [
   "--file", apkPath,
   "--content-type", "application/vnd.android.package-archive",
   "--cache-control", "public, max-age=31536000, immutable",
+  "--remote",
 ];
 const manifestCmd = [
   "wrangler", "r2", "object", "put", `${bucket}/${manifestKey}`,
   "--file", resolve(manifestPath),
   "--content-type", "application/json",
   "--cache-control", "no-cache",
+  "--remote",
 ];
 
 if (!args.upload) {
