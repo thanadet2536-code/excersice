@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { StatusBar } from "expo-status-bar";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View,
 } from "react-native";
@@ -20,6 +20,10 @@ import {
   todayKey, weekStripStatus,
 } from "./src/domain";
 import type { BodyLog, CoachPersona, Profile, SessionLog } from "./src/domain";
+import { ExerciseFigure } from "./src/components/ExerciseFigure";
+import { UpdateManager } from "./src/components/UpdateManager";
+import type { UpdateManagerHandle } from "./src/components/UpdateManager";
+import { getInstalledVersion } from "./src/update/updateService";
 import { LivePlayer } from "./src/screens/LivePlayer";
 import { ProgressTab } from "./src/screens/ProgressTab";
 import { WalkPlayer } from "./src/screens/WalkPlayer";
@@ -129,6 +133,7 @@ function MainApp() {
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() => todayKey());
   const [libFilter, setLibFilter] = useState<"all" | Category>("all");
   const [showWalkLock, setShowWalkLock] = useState(false);
+  const updateRef = useRef<UpdateManagerHandle>(null);
 
   useEffect(() => {
     AsyncStorage.getItem(STORE_KEY).then((raw) => {
@@ -598,6 +603,7 @@ function MainApp() {
             setProfile={setProfile}
             logs={logs}
             bodyLogs={bodyLogs}
+            onCheckUpdate={() => updateRef.current?.checkManually()}
             onReset={() =>
               Alert.alert("รีเซ็ตโปรแกรม?", "ประวัติการฝึกและค่าที่บันทึกไว้ทั้งหมดจะถูกลบ", [
                 { text: "ยกเลิก", style: "cancel" },
@@ -616,6 +622,8 @@ function MainApp() {
           />
         )}
       </ScrollView>
+
+      <UpdateManager ref={updateRef} colors={C} />
 
       <View style={[s.tabBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         {tabItems.map((item) => {
@@ -670,7 +678,11 @@ function ExerciseRow({
       <View style={{ flex: 1 }}>
         <View style={s.exTitleLine}>
           <Text style={s.exName} numberOfLines={2}>{ex.nameTh}</Text>
-          {painCount >= 2 && (
+          <View style={s.card}>
+          <ExerciseFigure exerciseId={ex.id} colors={C} height={236} showControls />
+        </View>
+
+        {painCount >= 2 && (
             <Ionicons name="warning" size={16} color={C.red} style={{ marginTop: 3 }} />
           )}
         </View>
@@ -1112,12 +1124,14 @@ function Settings({
   logs,
   bodyLogs,
   onReset,
+  onCheckUpdate,
 }: {
   profile: Profile;
   setProfile: React.Dispatch<React.SetStateAction<Profile>>;
   logs: SessionLog[];
   bodyLogs: BodyLog[];
   onReset: () => void;
+  onCheckUpdate: () => void;
 }) {
   const [thaiVoices, setThaiVoices] = useState<ThaiVoiceInfo[]>([]);
   const [voicesLoaded, setVoicesLoaded] = useState(false);
@@ -1419,6 +1433,26 @@ function Settings({
             );
           })}
         </View>
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>แอปและการอัปเดต</Text>
+        <View style={s.infoRow}>
+          <Text style={s.muted}>เวอร์ชันที่ติดตั้ง</Text>
+          <Text style={s.infoVal}>
+            {getInstalledVersion().versionName} (build {getInstalledVersion().versionCode})
+          </Text>
+        </View>
+        <Pressable
+          onPress={onCheckUpdate}
+          style={({ pressed }) => [s.softBtn, { marginTop: 14 }, pressed && { opacity: 0.8 }]}
+        >
+          <Ionicons name="cloud-download-outline" size={20} color={C.deep} />
+          <Text style={s.softBtnText}>ตรวจการอัปเดต</Text>
+        </Pressable>
+        <Text style={[s.muted, { marginTop: 10, lineHeight: 20 }]}>
+          แอปจะตรวจเวอร์ชันใหม่จากเซิร์ฟเวอร์ R2 ให้อัตโนมัติวันละครั้ง และดาวน์โหลดติดตั้งในแอปได้เลย
+        </Text>
       </View>
 
       <View style={s.card}>

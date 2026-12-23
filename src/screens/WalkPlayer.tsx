@@ -8,7 +8,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
 } from "../audio/coachAudio";
+import { ExerciseFigure } from "../components/ExerciseFigure";
 import { RingTimer } from "../components/RingTimer";
+import { WALK_ID } from "../figure/poses";
 import { WALK } from "../data";
 import {
   buildWalkLockSpeech, buildWalkMilestoneSpeech, formatClock, todayKey,
@@ -266,6 +268,10 @@ export function WalkPlayer({
               </Text>
             </View>
 
+            <View style={{ marginVertical: 14 }}>
+              <ExerciseFigure exerciseId={WALK_ID} colors={colors} height={168} />
+            </View>
+
             <View style={styles.checkList}>
               {WALK.postureLock.map((item, i) => {
                 const isDone = i < checked;
@@ -336,6 +342,10 @@ export function WalkPlayer({
               <Text style={[styles.pacePillText, { color: colors.deep }]}>
                 พูดเป็นประโยคสั้นได้ แต่ร้องเพลงไม่ไหว
               </Text>
+            </View>
+
+            <View style={{ marginBottom: 12 }}>
+              <ExerciseFigure exerciseId={WALK_ID} colors={colors} height={176} paused={paused} />
             </View>
 
             <View style={styles.ringSection}>

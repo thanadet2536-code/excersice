@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
 } from "../audio/coachAudio";
+import { ExerciseFigure } from "../components/ExerciseFigure";
 import { RingTimer } from "../components/RingTimer";
 import { exerciseById } from "../data";
 import type { TempoPhase } from "../data";
@@ -651,6 +652,20 @@ export function LivePlayer({
               </View>
             ) : null}
           </View>
+        </View>
+
+        <View style={{ marginBottom: 14 }}>
+          <ExerciseFigure
+            exerciseId={step.type === "rest" && previewEx ? previewEx.id : ex.id}
+            colors={colors}
+            height={186}
+            paused={paused}
+          />
+          {step.type === "rest" && previewEx ? (
+            <Text style={{ textAlign: "center", marginTop: 6, fontSize: 13.5, fontWeight: "700", color: colors.muted }}>
+              ภาพสาธิตท่าถัดไป: {previewEx.nameTh}
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.ringSection}>

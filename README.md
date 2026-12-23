@@ -22,7 +22,7 @@ npm start
 ## คำสั่งตรวจงาน
 
 ```bash
-npm test          # unit test ของ logic ใน src/domain.ts
+npm test          # unit test: domain + ท่า SVG (src/figure) + ระบบอัปเดต (src/update)
 npm run typecheck # ตรวจ TypeScript ทั้งโปรเจกต์
 ```
 
@@ -36,7 +36,16 @@ src/domain.test.ts        unit test
 src/theme.ts              type interface ของชุดสี (ค่าสีจริงรวมอยู่ที่ตัวแปร C ใน App.tsx)
 src/audio/
   coachAudio.ts           ระบบโค้ชพากย์เสียงไทย (expo-speech th-TH) และเล่นเสียงบี๊บ (expo-audio)
+src/figure/
+  poses.ts                ข้อมูลท่า/keyframe + การ interpolate และจังหวะค้าง–เคลื่อน–ค้าง–กลับ (pure, มีเทสต์)
+  scene.ts                แปลงท่าเป็นชิ้นส่วนภาพ SVG (pure ใช้ร่วมกับสคริปต์ contact sheet)
+src/update/
+  updateLogic.ts          กฎตรวจ manifest/เทียบเวอร์ชัน/ตัดสินใจอัปเดต (pure, มีเทสต์)
+  sha256.ts               SHA-256 แบบ incremental ตรวจไฟล์ APK เป็นช่วง ๆ ไม่โหลดทั้งไฟล์เข้าแรม
+  updateService.ts        เช็ก/ดาวน์โหลด/ตรวจไฟล์/เปิดตัวติดตั้ง Android จาก manifest บน R2
 src/components/
+  ExerciseFigure.tsx      ภาพสาธิต SVG เคลื่อนไหวทุกท่า + เดิน Zone 2 (หยุดภาพได้, เคารพ reduced motion)
+  UpdateManager.tsx       กล่องแจ้งอัปเดตภาษาไทย พร้อมแถบความคืบหน้าดาวน์โหลด
   RingTimer.tsx           วงแหวนนับถอยหลัง SVG ตัวเลขขนาดใหญ่
   Charts.tsx              กราฟแท่งเวลาเดินและกราฟเส้นรอบเอว/น้ำหนัก (SVG)
 src/screens/
@@ -45,6 +54,8 @@ src/screens/
   ProgressTab.tsx         หน้าความคืบหน้า สถิติ สัปดาห์นี้ กราฟ และประวัติ
 scripts/
   gen-beeps.js            สคริปต์ Node สร้างไฟล์เสียง .wav ทั้ง 3 เสียง (ไม่ติดลิขสิทธิ์)
+  contact-sheet.mjs       เรนเดอร์ภาพรวมทุกท่า (เริ่ม/กลาง/ปลาย) ไว้ตรวจคุณภาพภาพ SVG
+  release-r2.mjs          สร้าง latest.json จาก APK และอัปโหลดขึ้น Cloudflare R2
 assets/sounds/            tick.wav, start.wav, done.wav สำหรับแจ้งจังหวะระหว่างฝึก
 docs/SPEC.md              สเปกต้นฉบับและคู่มือท่าฝึกฉบับเต็ม
 ```
@@ -69,8 +80,97 @@ docs/SPEC.md              สเปกต้นฉบับและคู่ม
 - เสียงพากย์ไทยใช้เอนจิน Text-to-Speech ในมือถือ (`expo-speech th-TH`) แบบออฟไลน์ คุณภาพเสียงจึงขึ้นอยู่กับชุดเสียงภาษาไทยที่ติดตั้งในเครื่อง (ไม่ได้ฝังไฟล์เสียงพากย์คนจริงแบบ MP3)
 - การแจ้งเตือนตอนล็อกจอและเสียงคิวเบื้องหลังต้องใช้ Development Build
   (expo-notifications) ทดสอบผ่าน Expo Go บน Android อาจมีข้อจำกัด
-- ยังไม่มีไอคอนแอปและวิดีโอสาธิตท่า ใช้การ์ดข้อความและไอคอนไปก่อนตามสเปก
+- ยังไม่มีไอคอนแอป ส่วนภาพสาธิตท่าใช้ SVG เคลื่อนไหววาดเองในแอป (ไม่ใช่ไฟล์วิดีโอ) จึงเปิดดูได้ทันทีแบบออฟไลน์
+- ระบบอัปเดตในแอปชี้ไปที่ R2 `updates.krusabai.com/posturecoach/` แล้ว แต่ APK ที่ติดตั้งอยู่เดิม (v0.1.0) ไม่มีตัวอัปเดต ต้องติดตั้งรุ่นที่มีตัวอัปเดตเองครั้งแรกก่อน และต้อง build APK รุ่นใหม่จึงจะมีภาพ SVG กับตัวอัปเดตติดไปด้วย
 - ธีมปัจจุบันเป็นโทน Warm Alabaster – Deep Forest Green – Teal – Terracotta Coral แก้สีทั้งหมดได้ที่ตัวแปร `C` บนสุดของ `App.tsx`
+
+## ภาพสาธิต SVG เคลื่อนไหว
+
+ทุกท่าในคลัง (13 รายการ) และเดินเร็ว Zone 2 มีภาพสาธิต SVG วาดเองในแอป
+เคลื่อนไหวต่อเนื่องแบบ ค้างท่าเริ่ม → เคลื่อน (easing) → ค้างท่าปลาย → กลับ
+มีลูกศรทิศทาง ไฮไลต์กล้ามเนื้อที่ต้องโฟกัส อุปกรณ์ประกอบ (วงกบ กำแพง เสื่อ
+ดัมเบล ยางยืด เก้าอี้) และป้ายขั้นตอนภาษาไทยสลับตามจังหวะภาพ แสดงใน
+หน้ารายละเอียดท่า (กดหยุดภาพได้) ระหว่างฝึกใน Live Player (ช่วงพักแสดง
+ท่าถัดไป) และใน Walk Player ถ้าเครื่องเปิดโหมดลดการเคลื่อนไหว
+(reduced motion) ภาพจะหยุดนิ่งที่ท่าปลายทางให้เอง
+
+ตรวจคุณภาพภาพทุกท่าด้วย contact sheet (ใช้ข้อมูลท่าชุดเดียวกับแอป):
+
+```bash
+node --experimental-strip-types scripts/contact-sheet.mjs ~/workspace/your_files/posturecoach-svg-contact-sheet.png
+```
+
+## ระบบอัปเดตในแอปผ่าน Cloudflare R2 (Android APK)
+
+แอปตรวจเวอร์ชันใหม่จากไฟล์ `posturecoach/latest.json` บน R2 อัตโนมัติ
+วันละครั้ง (เงียบ ๆ ไม่กวนถ้าเช็กไม่ได้) และกดตรวจเองได้ที่
+ตั้งค่า → แอปและการอัปเดต → ตรวจการอัปเดต ถ้ามีรุ่นใหม่จะแสดงบันทึก
+การเปลี่ยนแปลงภาษาไทย ดาวน์โหลด APK ในแอปพร้อมแถบความคืบหน้า
+ตรวจขนาดไฟล์และ SHA-256 ก่อน แล้วจึงเปิดตัวติดตั้งของ Android ให้
+(ผู้ใช้กดยืนยันติดตั้งเองอีกครั้งตามระบบ Android)
+
+### ตั้งค่า R2 ครั้งแรก
+
+ตั้งค่าไว้แล้วกับบัญชี Cloudflare ของเจ้าของ: bucket `school-apps-updates`
+(APAC, เปิด public access) ผูก custom domain `updates.krusabai.com`
+แยกแอปด้วย prefix (`parcel/`, `finance/`, `lunch/`, `pp/` และ
+`posturecoach/` สำหรับแอปนี้) ใน `app.json` ตั้ง
+`extra.updateManifestUrl` เป็น
+`https://updates.krusabai.com/posturecoach/latest.json` แล้ว
+เหลือแค่ติดตั้ง wrangler และ login ในเครื่องที่จะปล่อยเวอร์ชัน:
+`npm i -g wrangler && wrangler login`
+
+Cache ที่สคริปต์ตั้งให้: `latest.json` เป็น `no-cache` (เห็นรุ่นใหม่ทันที)
+ส่วนไฟล์ APK เป็น `immutable` ระยะยาว (ชื่อไฟล์มีเลขเวอร์ชันอยู่แล้ว)
+
+### ออกเวอร์ชันใหม่แต่ละครั้ง
+
+1. เพิ่ม `version` และ `android.versionCode` ใน `app.json`
+   (versionCode ต้องมากกว่ารุ่นก่อนเสมอ) แล้ว build APK
+2. **ใช้ keystore เดิมและ package เดิม (`com.thanadet.posturecoach`) ทุกครั้ง**
+   ถ้าเปลี่ยนกุญแจเซ็นหรือชื่อ package Android จะปฏิเสธการติดตั้งทับทันที
+3. สร้าง manifest และอัปโหลด (dry-run ก่อนได้ ไม่ใส่ `--upload`):
+
+```bash
+node scripts/release-r2.mjs \
+  --apk ./PostureCoach-v0.2.0.apk \
+  --version 0.2.0 --version-code 2 \
+  --notes "เพิ่มภาพสาธิต SVG เคลื่อนไหว และระบบอัปเดตในแอป" \
+  --upload
+```
+
+สคริปต์คำนวณ SHA-256 และขนาดไฟล์ให้เอง อัปโหลด APK ก่อนแล้วจึงอัป
+manifest เป็นลำดับสุดท้าย เครื่องผู้ใช้จึงไม่เห็น manifest ที่ชี้ไปไฟล์
+ที่ยังอัปไม่เสร็จ ตัวเลือกเสริม: `--min-supported <versionCode>` บังคับ
+อัปเดตเมื่อเครื่องเก่ากว่านั้น และ `--force` บังคับอัปเดตทุกเครื่อง
+
+รูปแบบ `latest.json`:
+
+```json
+{
+  "versionName": "0.2.0",
+  "versionCode": 2,
+  "apkUrl": "https://updates.krusabai.com/posturecoach/PostureCoach-v0.2.0.apk",
+  "sha256": "<hex 64 ตัว>",
+  "sizeBytes": 40622622,
+  "releaseNotesTh": "เพิ่มภาพสาธิต SVG เคลื่อนไหว และระบบอัปเดตในแอป",
+  "minSupportedVersionCode": 0,
+  "forceUpdate": false,
+  "publishedAt": "2026-12-23T00:00:00.000Z"
+}
+```
+
+### ความปลอดภัยและข้อควรระวัง
+
+- แอปยอมรับเฉพาะ URL แบบ **HTTPS** ทั้ง manifest และ APK (http ถูกปฏิเสธ)
+- ตรวจ **SHA-256** ของไฟล์ที่ดาวน์โหลดเทียบกับ manifest ก่อนติดตั้งเสมอ
+  ไม่ตรงจะลบไฟล์ทิ้งและไม่เปิดตัวติดตั้ง
+- Android บังคับเองอีกชั้น: APK ต้องเป็น package เดิม เซ็นด้วยกุญแจเดิม
+  และ versionCode สูงกว่าเดิมเท่านั้นจึงติดตั้งทับได้
+- ครั้งแรกที่เปิดตัวติดตั้ง Android อาจถามอนุญาต "ติดตั้งแอปที่ไม่รู้จัก"
+  ให้แอปนี้ ผู้ใช้กดอนุญาตครั้งเดียว แอปมีปุ่มพาไปหน้าตั้งค่านั้นให้
+- **v0.1.0 ที่ติดตั้งอยู่เดิมไม่มีระบบอัปเดต** ต้องติดตั้งรุ่นแรกที่มี
+  ตัวอัปเดต (0.2.0) เองด้วยมือหนึ่งครั้ง หลังจากนั้นอัปเดตในแอปได้ตลอด
 
 ## กติกาสำหรับคน/AI ที่มาแก้ต่อ
 

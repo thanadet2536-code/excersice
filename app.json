@@ -1,7 +1,11 @@
 {
   "expo": {
     "android": {
-      "package": "com.thanadet.posturecoach"
+      "package": "com.thanadet.posturecoach",
+      "versionCode": 2,
+      "permissions": [
+        "android.permission.REQUEST_INSTALL_PACKAGES"
+      ]
     },
     "ios": {
       "bundleIdentifier": "com.thanadet.posturecoach",
@@ -16,12 +20,15 @@
       "resizeMode": "contain"
     },
     "userInterfaceStyle": "automatic",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "web": {
       "bundler": "metro"
     },
     "plugins": [
       "expo-audio"
-    ]
+    ],
+    "extra": {
+      "updateManifestUrl": "https://updates.krusabai.com/posturecoach/latest.json"
+    }
   }
 }
