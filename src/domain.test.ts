@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXERCISES, exerciseById } from "./data.ts";
+import { EXERCISES, QUICK_ROUTINES, exerciseById } from "./data.ts";
 import {
   bodyLogDelta, buildCountdownSpeech, buildDetailFullNarration, buildExportJson,
   buildFinishWorkoutSpeech, buildHoldMilestoneSpeech, buildPrepSpeech, buildRestSpeech,
   buildSession, buildSwitchSpeech, buildVoiceSampleSpeech, buildWalkLockSpeech,
-  buildWalkMilestoneSpeech, buildWorkStartSpeech, coachPersonaConfig, dayPlanGroups,
-  defaultProfile, equipmentLabels, exerciseProgressInSession, formatTempoSummary,
-  formatThaiShortDate, guidedPosition, nextStepPreview, nextWalkTarget,
-  pickBestThaiVoice, planExerciseIds, programWeek, pullExerciseIds, resolveText,
-  shouldPromptMondayWaist, streakDays, toSpeech, weekStripStatus,
+  buildWalkMilestoneSpeech, buildWalkNotificationPlan, buildWorkStartSpeech,
+  clampWalkTargetMin, coachPersonaConfig, dayActivityStatus, dayPlanGroups,
+  defaultProfile, equipmentLabels, exerciseProgressInSession, formatRepsTarget,
+  formatTempoSummary, formatThaiShortDate, guidedPosition, nextStepPreview,
+  nextWalkTarget, parseImportJson, parseTimeHHMM, pickBestThaiVoice, planExerciseIds,
+  programWeek, pullExerciseIds, resolveText, setLevelWithWalkSync,
+  shouldPromptMondayWaist, streakDays, toSpeech, validateBodyInput, weekStripStatus,
 } from "./domain.ts";
 import type { SessionLog } from "./domain.ts";
 
@@ -259,4 +261,107 @@ test("streakDays counts consecutive days and Sunday does not break streak", () =
   ];
   assert.equal(streakDays(logs, new Date("2026-12-21T10:00:00")), 3);
   assert.equal(streakDays(logs, new Date("2026-12-22T10:00:00")), 3);
+});
+
+test("every exercise has detailed guide text and quick routines reference valid IDs", () => {
+  for (const ex of EXERCISES) {
+    assert.ok(ex.details && ex.details.trim().length > 40, `missing details for ${ex.id}`);
+  }
+  assert.ok(QUICK_ROUTINES.length >= 3);
+  for (const r of QUICK_ROUTINES) {
+    assert.ok(r.exerciseIds.length > 0);
+    for (const id of r.exerciseIds) assert.ok(exerciseById(id));
+  }
+});
+
+test("setLevelWithWalkSync, clampWalkTargetMin, and formatRepsTarget behave cleanly", () => {
+  assert.equal(clampWalkTargetMin(27), 25);
+  assert.equal(clampWalkTargetMin(5), 15);
+  assert.equal(clampWalkTargetMin(120), 90);
+
+  const beg = defaultProfile();
+  const upgraded = setLevelWithWalkSync(beg, "regular");
+  assert.equal(upgraded.level, "regular");
+  assert.equal(upgraded.walkTargetMin, 35);
+  const downgraded = setLevelWithWalkSync(upgraded, "beginner");
+  assert.equal(downgraded.level, "beginner");
+  assert.equal(downgraded.walkTargetMin, 25);
+
+  const deadBug = exerciseById("dead_bug");
+  assert.deepEqual(formatRepsTarget(deadBug, 20), {
+    mainText: "20",
+    topLabel: "รวมสองข้าง (ข้างละ 10)",
+    subLabel: "ครั้ง",
+  });
+  const bridge = exerciseById("glute_bridge");
+  assert.deepEqual(formatRepsTarget(bridge, 15), {
+    mainText: "15",
+    topLabel: "เป้าหมายเซตนี้",
+    subLabel: "ครั้ง",
+  });
+});
+
+test("dayActivityStatus distinguishes partial vs full completion on walk days", () => {
+  const tue = new Date("2026-12-22T10:00:00"); // Tuesday: posture + walk
+  const onlyWorkout = dayActivityStatus([makeLog({ date: "2026-12-22", kind: "workout", completed: true })], tue);
+  assert.equal(onlyWorkout.walkPlanned, true);
+  assert.equal(onlyWorkout.workoutDone, true);
+  assert.equal(onlyWorkout.walkDone, false);
+  assert.equal(onlyWorkout.partialDone, true);
+  assert.equal(onlyWorkout.allPlannedDone, false);
+
+  const bothDone = dayActivityStatus([
+    makeLog({ id: "a", date: "2026-12-22", kind: "workout", completed: true }),
+    makeLog({ id: "b", date: "2026-12-22", kind: "walk", completed: true, walkMinutes: 25 }),
+  ], tue);
+  assert.equal(bothDone.allPlannedDone, true);
+  assert.equal(bothDone.partialDone, false);
+});
+
+test("validateBodyInput catches typos and accepts comma decimals", () => {
+  assert.deepEqual(validateBodyInput("84,55", "70.2"), { ok: true, waistCm: 84.6, weightKg: 70.2 });
+  assert.equal(validateBodyInput("", "").ok, false);
+  assert.equal(validateBodyInput("845", "").ok, false);
+  assert.equal(validateBodyInput("", "5").ok, false);
+  assert.deepEqual(validateBodyInput("82", ""), { ok: true, waistCm: 82, weightKg: undefined });
+});
+
+test("parseImportJson round-trips buildExportJson and rejects invalid payloads", () => {
+  const p = defaultProfile(new Date("2026-12-21T00:00:00"));
+  p.equipment = { dumbbell: true, band: true };
+  p.settings.themeMode = "dark";
+  const exported = buildExportJson(
+    p,
+    [makeLog({ id: "log-1", date: "2026-12-21", kind: "workout", durationSec: 900, completed: true })],
+    [{ date: "2026-12-21", waistCm: 84.2, weightKg: 69.5 }],
+  );
+  const res = parseImportJson(exported);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.profile.equipment.dumbbell, true);
+    assert.equal(res.profile.settings.themeMode, "dark");
+    assert.equal(res.logs.length, 1);
+    assert.equal(res.bodyLogs.length, 1);
+    assert.equal(res.bodyLogs[0].waistCm, 84.2);
+  }
+  assert.equal(parseImportJson("{bad json").ok, false);
+  assert.equal(parseImportJson(JSON.stringify({ app: "OtherApp" })).ok, false);
+  assert.equal(parseImportJson(JSON.stringify({})).ok, false);
+});
+
+test("buildWalkNotificationPlan schedules cues, halfway, 1-min left, and done", () => {
+  const plan = buildWalkNotificationPlan(25 * 60, 0);
+  const ids = plan.map((i) => i.id);
+  assert.ok(ids.includes("walk-cue-300"));
+  assert.ok(ids.includes("walk-half")); // 750s != multiple of 300s
+  assert.ok(ids.includes("walk-last-min")); // 1440s
+  assert.ok(ids.includes("walk-done")); // 1500s
+  // When already 20 min elapsed, only remaining triggers are scheduled
+  const late = buildWalkNotificationPlan(25 * 60, 20 * 60);
+  assert.deepEqual(late.map((i) => i.id), ["walk-last-min", "walk-done"]);
+  assert.equal(late[0].secondsFromNow, 240);
+  assert.equal(late[1].secondsFromNow, 300);
+
+  assert.deepEqual(parseTimeHHMM("18:30"), { hour: 18, minute: 30 });
+  assert.equal(parseTimeHHMM("25:00"), null);
 });

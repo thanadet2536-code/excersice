@@ -2,6 +2,7 @@ import { BLOCKS, EQUIP_LABEL, WEEK_PLAN, WALK, exerciseById } from "./data.ts";
 import type { BlockId, Exercise, Range, TempoPhase } from "./data.ts";
 
 export type CoachPersona = "warm_male" | "warm_female" | "concise";
+export type ThemeMode = "system" | "light" | "dark";
 export interface Profile {
   equipment: { dumbbell: boolean; band: boolean };
   pullChoice: "auto" | "band" | "row" | "both";
@@ -15,6 +16,11 @@ export interface Profile {
     prepSec: number; quickDefault: boolean; keepAwakeOnWalk?: boolean;
     coachPersona?: CoachPersona; voiceId?: string | null;
     voiceCountdown?: boolean; playInSilentMode?: boolean;
+    themeMode?: ThemeMode;
+    trainingReminderEnabled?: boolean;
+    trainingReminderTime?: string;
+    postureReminderEnabled?: boolean;
+    postureReminderTimes?: string[];
   };
 }
 export interface SessionLog {
@@ -50,6 +56,11 @@ export function defaultProfile(now = new Date()): Profile {
       prepSec: 10, quickDefault: false, keepAwakeOnWalk: true,
       coachPersona: "warm_male", voiceId: null,
       voiceCountdown: true, playInSilentMode: true,
+      themeMode: "system",
+      trainingReminderEnabled: false,
+      trainingReminderTime: "18:00",
+      postureReminderEnabled: false,
+      postureReminderTimes: ["10:00", "13:00", "16:00"],
     },
   };
 }
@@ -452,27 +463,85 @@ export function streakDays(logs: SessionLog[], now = new Date()): number {
   }
   return streak;
 }
+export function clampWalkTargetMin(min: number): number {
+  if (!Number.isFinite(min)) return WALK.startMin.beginner;
+  const rounded = Math.round(min / 5) * 5;
+  return Math.max(15, Math.min(90, rounded));
+}
+export function setLevelWithWalkSync(profile: Profile, nextLevel: "beginner" | "regular"): Profile {
+  if (profile.level === nextLevel) return profile;
+  let nextWalk = profile.walkTargetMin;
+  if (nextLevel === "regular" && nextWalk < WALK.startMin.regular) {
+    nextWalk = WALK.startMin.regular;
+  } else if (nextLevel === "beginner" && nextWalk === WALK.startMin.regular) {
+    nextWalk = WALK.startMin.beginner;
+  }
+  return { ...profile, level: nextLevel, walkTargetMin: nextWalk };
+}
+export function dayActivityStatus(logs: SessionLog[], date: Date): {
+  dateKey: string;
+  workoutDone: boolean;
+  walkPlanned: boolean;
+  walkDone: boolean;
+  optional: boolean;
+  allPlannedDone: boolean;
+  partialDone: boolean;
+} {
+  const key = todayKey(date);
+  const plan = WEEK_PLAN[date.getDay()];
+  const dayLogs = logs.filter((l) => l.date === key && l.completed);
+  const workoutDone = dayLogs.some((l) => l.kind === "workout");
+  const walkDone = dayLogs.some((l) => l.kind === "walk");
+  const walkPlanned = Boolean(plan.walk);
+  const optional = Boolean(plan.optional);
+  const allPlannedDone = optional
+    ? (workoutDone || walkDone)
+    : walkPlanned
+      ? (workoutDone && walkDone)
+      : workoutDone;
+  const partialDone = (workoutDone || walkDone) && !allPlannedDone;
+  return { dateKey: key, workoutDone, walkPlanned, walkDone, optional, allPlannedDone, partialDone };
+}
+export function formatRepsTarget(
+  ex: Exercise,
+  stepReps: number,
+): { mainText: string; topLabel: string; subLabel: string } {
+  if (ex.sides === "alternate") {
+    const perSide = Math.max(1, Math.round(stepReps / 2));
+    return {
+      mainText: String(stepReps),
+      topLabel: `รวมสองข้าง (ข้างละ ${perSide})`,
+      subLabel: "ครั้ง",
+    };
+  }
+  return {
+    mainText: String(stepReps),
+    topLabel: "เป้าหมายเซตนี้",
+    subLabel: "ครั้ง",
+  };
+}
 export function weekStripStatus(logs: SessionLog[], now = new Date()): {
   dayOfWeek: number; dateKey: string; date: Date; isToday: boolean;
   hasWorkout: boolean; hasWalk: boolean; completed: boolean;
+  walkPlanned: boolean; allPlannedDone: boolean; partialDone: boolean;
 }[] {
   const todayStr = todayKey(now);
   const offsetFromMonday = (now.getDay() + 6) % 7;
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetFromMonday);
   return Array.from({ length: 7 }, (_, i) => {
     const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
-    const key = todayKey(date);
-    const dayLogs = logs.filter((l) => l.date === key && l.completed);
-    const hasWorkout = dayLogs.some((l) => l.kind === "workout");
-    const hasWalk = dayLogs.some((l) => l.kind === "walk");
+    const st = dayActivityStatus(logs, date);
     return {
       dayOfWeek: date.getDay(),
-      dateKey: key,
+      dateKey: st.dateKey,
       date,
-      isToday: key === todayStr,
-      hasWorkout,
-      hasWalk,
-      completed: hasWorkout || hasWalk,
+      isToday: st.dateKey === todayStr,
+      hasWorkout: st.workoutDone,
+      hasWalk: st.walkDone,
+      completed: st.workoutDone || st.walkDone,
+      walkPlanned: st.walkPlanned,
+      allPlannedDone: st.allPlannedDone,
+      partialDone: st.partialDone,
     };
   });
 }
@@ -497,6 +566,271 @@ export function bodyLogDelta(bodyLogs: BodyLog[]): { latest?: BodyLog; waistDiff
     latest,
     waistDiff: waistEntries.length >= 2 ? round1(waistEntries[0].waistCm - waistEntries[1].waistCm) : undefined,
     weightDiff: weightEntries.length >= 2 ? round1(weightEntries[0].weightKg - weightEntries[1].weightKg) : undefined,
+  };
+}
+export function validateBodyInput(
+  waistRaw: string,
+  weightRaw: string,
+): { ok: true; waistCm?: number; weightKg?: number } | { ok: false; error: string } {
+  const wStr = waistRaw.trim().replace(",", ".");
+  const kgStr = weightRaw.trim().replace(",", ".");
+  if (!wStr && !kgStr) {
+    return { ok: false, error: "กรุณากรอกรอบเอวหรือน้ำหนักอย่างน้อย 1 ช่อง" };
+  }
+  let waistCm: number | undefined;
+  let weightKg: number | undefined;
+  if (wStr) {
+    const n = Number(wStr);
+    if (!Number.isFinite(n) || n < 35 || n > 220) {
+      return { ok: false, error: "รอบเอวควรอยู่ระหว่าง 35–220 ซม. (กรุณาตรวจจุดทศนิยมอีกครั้ง)" };
+    }
+    waistCm = round1(n);
+  }
+  if (kgStr) {
+    const n = Number(kgStr);
+    if (!Number.isFinite(n) || n < 20 || n > 300) {
+      return { ok: false, error: "น้ำหนักควรอยู่ระหว่าง 20–300 กก. (กรุณาตรวจจุดทศนิยมอีกครั้ง)" };
+    }
+    weightKg = round1(n);
+  }
+  return { ok: true, waistCm, weightKg };
+}
+export function parseTimeHHMM(value: string): { hour: number; minute: number } | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  const hour = parseInt(m[1], 10);
+  const minute = parseInt(m[2], 10);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+export interface WalkNotificationItem {
+  id: string;
+  secondsFromNow: number;
+  title: string;
+  body: string;
+}
+export function buildWalkNotificationPlan(
+  targetSec: number,
+  elapsedSec: number,
+  cues: readonly string[] = WALK.cues,
+): WalkNotificationItem[] {
+  if (!Number.isFinite(targetSec) || targetSec <= 0) return [];
+  const safeElapsed = Math.max(0, Number.isFinite(elapsedSec) ? elapsedSec : 0);
+  const items: WalkNotificationItem[] = [];
+  const cueMarks: number[] = [];
+
+  for (let at = 300; at < targetSec; at += 300) {
+    cueMarks.push(at);
+    const secondsFromNow = Math.round(at - safeElapsed);
+    if (secondsFromNow >= 2) {
+      const idx = Math.floor(at / 300) % Math.max(1, cues.length);
+      const minsDone = Math.round(at / 60);
+      items.push({
+        id: `walk-cue-${at}`,
+        secondsFromNow,
+        title: `เดินเร็ว Zone 2 · ผ่านไป ${minsDone} นาที`,
+        body: cues[idx] ?? "รักษาจังหวะเดินเร็วและท่าล็อกความสูง",
+      });
+    }
+  }
+
+  const halfAt = Math.round(targetSec / 2);
+  const nearCue = cueMarks.some((m) => Math.abs(m - halfAt) <= 15);
+  if (!nearCue && halfAt - safeElapsed >= 2) {
+    items.push({
+      id: "walk-half",
+      secondsFromNow: Math.round(halfAt - safeElapsed),
+      title: "เดินเร็ว Zone 2 · ครึ่งทางแล้ว",
+      body: "เก่งมาก รักษาจังหวะซอยเท้าและท่าล็อกความสูงไว้",
+    });
+  }
+
+  const oneMinAt = targetSec - 60;
+  if (targetSec > 120 && oneMinAt - safeElapsed >= 2) {
+    items.push({
+      id: "walk-last-min",
+      secondsFromNow: Math.round(oneMinAt - safeElapsed),
+      title: "เดินเร็ว Zone 2 · เหลืออีก 1 นาที",
+      body: "อีก 1 นาทีสุดท้ายแล้ว เตรียมเดินช้าลงคูลดาวน์",
+    });
+  }
+
+  if (targetSec - safeElapsed >= 2) {
+    items.push({
+      id: "walk-done",
+      secondsFromNow: Math.round(targetSec - safeElapsed),
+      title: "เดินเร็ว Zone 2 ครบเป้าหมายแล้ว!",
+      body: "เดินช้าลง 2–3 นาทีเพื่อคูลดาวน์ แล้วเปิดแอปบันทึกผล",
+    });
+  }
+
+  return items.sort((a, b) => a.secondsFromNow - b.secondsFromNow);
+}
+export function parseImportJson(raw: string):
+  | { ok: true; profile: Profile; logs: SessionLog[]; bodyLogs: BodyLog[]; summaryTh: string }
+  | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, error: "กรุณาวางข้อความ JSON สำรองก่อน" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, error: "รูปแบบ JSON ไม่ถูกต้อง กรุณาคัดลอกข้อความสำรองมาให้ครบ" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "ข้อมูลสำรองต้องเป็นออบเจกต์ JSON ของ PostureCoach" };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.app !== undefined && obj.app !== "PostureCoach") {
+    return { ok: false, error: "ไฟล์นี้ไม่ใช่ข้อมูลสำรองของแอป PostureCoach" };
+  }
+  if (!obj.profile && !Array.isArray(obj.logs) && !Array.isArray(obj.bodyLogs)) {
+    return { ok: false, error: "ไม่พบข้อมูลโปรแกรมหรือประวัติการฝึกใน JSON นี้" };
+  }
+
+  const def = defaultProfile();
+  const rawProf = (obj.profile && typeof obj.profile === "object" && !Array.isArray(obj.profile))
+    ? (obj.profile as Record<string, unknown>)
+    : {};
+  const rawEquip = (rawProf.equipment && typeof rawProf.equipment === "object")
+    ? (rawProf.equipment as Record<string, unknown>)
+    : {};
+  const rawSet = (rawProf.settings && typeof rawProf.settings === "object")
+    ? (rawProf.settings as Record<string, unknown>)
+    : {};
+
+  const pullChoice =
+    rawProf.pullChoice === "auto" || rawProf.pullChoice === "band" || rawProf.pullChoice === "row" || rawProf.pullChoice === "both"
+      ? rawProf.pullChoice
+      : def.pullChoice;
+  const level = rawProf.level === "regular" || rawProf.level === "beginner" ? rawProf.level : def.level;
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const programStartDate =
+    typeof rawProf.programStartDate === "string" && dateRe.test(rawProf.programStartDate)
+      ? rawProf.programStartDate
+      : def.programStartDate;
+  const themeMode =
+    rawSet.themeMode === "system" || rawSet.themeMode === "light" || rawSet.themeMode === "dark"
+      ? rawSet.themeMode
+      : def.settings.themeMode;
+  const coachPersona =
+    rawSet.coachPersona === "warm_male" || rawSet.coachPersona === "warm_female" || rawSet.coachPersona === "concise"
+      ? rawSet.coachPersona
+      : def.settings.coachPersona;
+
+  const profile: Profile = {
+    equipment: {
+      dumbbell: typeof rawEquip.dumbbell === "boolean" ? rawEquip.dumbbell : def.equipment.dumbbell,
+      band: typeof rawEquip.band === "boolean" ? rawEquip.band : def.equipment.band,
+    },
+    pullChoice,
+    level,
+    programStartDate,
+    walkTargetMin: typeof rawProf.walkTargetMin === "number" ? clampWalkTargetMin(rawProf.walkTargetMin) : def.walkTargetMin,
+    lastProgressedWeek:
+      typeof rawProf.lastProgressedWeek === "number" && Number.isFinite(rawProf.lastProgressedWeek)
+        ? Math.max(1, Math.floor(rawProf.lastProgressedWeek))
+        : def.lastProgressedWeek,
+    disclaimerAcceptedAt:
+      typeof rawProf.disclaimerAcceptedAt === "string" && rawProf.disclaimerAcceptedAt.length > 0
+        ? rawProf.disclaimerAcceptedAt
+        : new Date().toISOString(),
+    settings: {
+      ...def.settings,
+      tts: typeof rawSet.tts === "boolean" ? rawSet.tts : def.settings.tts,
+      ttsRate:
+        typeof rawSet.ttsRate === "number" && Number.isFinite(rawSet.ttsRate) && rawSet.ttsRate >= 0.5 && rawSet.ttsRate <= 2
+          ? rawSet.ttsRate
+          : def.settings.ttsRate,
+      sfx: typeof rawSet.sfx === "boolean" ? rawSet.sfx : def.settings.sfx,
+      haptics: typeof rawSet.haptics === "boolean" ? rawSet.haptics : def.settings.haptics,
+      prepSec:
+        typeof rawSet.prepSec === "number" && Number.isFinite(rawSet.prepSec) && rawSet.prepSec >= 3 && rawSet.prepSec <= 60
+          ? Math.round(rawSet.prepSec)
+          : def.settings.prepSec,
+      quickDefault: typeof rawSet.quickDefault === "boolean" ? rawSet.quickDefault : def.settings.quickDefault,
+      keepAwakeOnWalk:
+        typeof rawSet.keepAwakeOnWalk === "boolean" ? rawSet.keepAwakeOnWalk : def.settings.keepAwakeOnWalk,
+      coachPersona,
+      voiceId: typeof rawSet.voiceId === "string" ? rawSet.voiceId : null,
+      voiceCountdown:
+        typeof rawSet.voiceCountdown === "boolean" ? rawSet.voiceCountdown : def.settings.voiceCountdown,
+      playInSilentMode:
+        typeof rawSet.playInSilentMode === "boolean" ? rawSet.playInSilentMode : def.settings.playInSilentMode,
+      themeMode,
+      trainingReminderEnabled:
+        typeof rawSet.trainingReminderEnabled === "boolean"
+          ? rawSet.trainingReminderEnabled
+          : def.settings.trainingReminderEnabled,
+      trainingReminderTime:
+        typeof rawSet.trainingReminderTime === "string" && parseTimeHHMM(rawSet.trainingReminderTime)
+          ? rawSet.trainingReminderTime
+          : def.settings.trainingReminderTime,
+      postureReminderEnabled:
+        typeof rawSet.postureReminderEnabled === "boolean"
+          ? rawSet.postureReminderEnabled
+          : def.settings.postureReminderEnabled,
+      postureReminderTimes:
+        Array.isArray(rawSet.postureReminderTimes) && rawSet.postureReminderTimes.every((t) => typeof t === "string" && parseTimeHHMM(t))
+          ? (rawSet.postureReminderTimes as string[])
+          : def.settings.postureReminderTimes,
+    },
+  };
+
+  const seenLogIds = new Set<string>();
+  const logs: SessionLog[] = [];
+  if (Array.isArray(obj.logs)) {
+    for (const item of obj.logs) {
+      if (!item || typeof item !== "object") continue;
+      const l = item as Record<string, unknown>;
+      if (
+        typeof l.id !== "string" || !l.id || seenLogIds.has(l.id) ||
+        typeof l.date !== "string" || !dateRe.test(l.date) ||
+        (l.kind !== "workout" && l.kind !== "walk")
+      ) {
+        continue;
+      }
+      seenLogIds.add(l.id);
+      const feeling = l.feeling === "easy" || l.feeling === "ok" || l.feeling === "too_hard" ? l.feeling : undefined;
+      logs.push({
+        id: l.id,
+        date: l.date,
+        kind: l.kind,
+        startedAt: typeof l.startedAt === "string" ? l.startedAt : `${l.date}T00:00:00.000Z`,
+        endedAt: typeof l.endedAt === "string" ? l.endedAt : `${l.date}T00:00:00.000Z`,
+        durationSec: typeof l.durationSec === "number" && Number.isFinite(l.durationSec) ? Math.max(0, Math.round(l.durationSec)) : 0,
+        completed: Boolean(l.completed),
+        doneExIds: Array.isArray(l.doneExIds) ? l.doneExIds.filter((x): x is string => typeof x === "string") : [],
+        skippedExIds: Array.isArray(l.skippedExIds) ? l.skippedExIds.filter((x): x is string => typeof x === "string") : [],
+        painExIds: Array.isArray(l.painExIds) ? l.painExIds.filter((x): x is string => typeof x === "string") : [],
+        walkMinutes: typeof l.walkMinutes === "number" && Number.isFinite(l.walkMinutes) ? Math.max(0, Math.round(l.walkMinutes)) : undefined,
+        feeling,
+        note: typeof l.note === "string" && l.note.trim() ? l.note.trim() : undefined,
+      });
+    }
+  }
+  logs.sort((a, b) => (b.startedAt || b.date).localeCompare(a.startedAt || a.date));
+
+  const bodyByDate = new Map<string, BodyLog>();
+  if (Array.isArray(obj.bodyLogs)) {
+    for (const item of obj.bodyLogs) {
+      if (!item || typeof item !== "object") continue;
+      const b = item as Record<string, unknown>;
+      if (typeof b.date !== "string" || !dateRe.test(b.date)) continue;
+      const waistCm = typeof b.waistCm === "number" && Number.isFinite(b.waistCm) && b.waistCm >= 35 && b.waistCm <= 220 ? round1(b.waistCm) : undefined;
+      const weightKg = typeof b.weightKg === "number" && Number.isFinite(b.weightKg) && b.weightKg >= 20 && b.weightKg <= 300 ? round1(b.weightKg) : undefined;
+      if (waistCm === undefined && weightKg === undefined) continue;
+      if (!bodyByDate.has(b.date)) bodyByDate.set(b.date, { date: b.date, waistCm, weightKg });
+    }
+  }
+  const bodyLogs = [...bodyByDate.values()].sort((a, b) => b.date.localeCompare(a.date));
+
+  return {
+    ok: true,
+    profile,
+    logs,
+    bodyLogs,
+    summaryTh: `พบประวัติการฝึก ${logs.length} ครั้ง และบันทึกร่างกาย ${bodyLogs.length} รายการ`,
   };
 }
 export function buildExportJson(profile: Profile, logs: SessionLog[], bodyLogs: BodyLog[]): string {
