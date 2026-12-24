@@ -80,12 +80,16 @@ jobs:
           echo "Building PostureCoach v$VERSION (versionCode $VERSION_CODE)"
 
       - name: Decode optional release keystore
-        if: ${{ secrets.POSTURECOACH_UPLOAD_KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.POSTURECOACH_UPLOAD_KEYSTORE_B64 }}
         run: |
-          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          echo "POSTURECOACH_UPLOAD_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            echo "POSTURECOACH_UPLOAD_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Using external release keystore from GitHub Secrets."
+          else
+            echo "No external release keystore secret set; using repo debug.keystore for v0.2.0 upgrade compatibility."
+          fi
 
       - name: Build Android Release APK
         env:
