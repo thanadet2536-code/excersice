@@ -3,7 +3,7 @@ import * as Haptics from "expo-haptics";
 import { useKeepAwake } from "expo-keep-awake";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
@@ -32,11 +32,13 @@ const FEELINGS: { value: NonNullable<SessionLog["feeling"]>; label: string; sub:
 export function WalkPlayer({
   profile,
   colors,
+  isDark = false,
   onExit,
   onSave,
 }: {
   profile: Profile;
   colors: AppColors;
+  isDark?: boolean;
   onExit: () => void;
   onSave: (log: SessionLog) => void;
 }) {
@@ -54,9 +56,11 @@ export function WalkPlayer({
   const pausedAt = useRef<number | null>(null);
   const pausedMs = useRef(0);
   const mutedRef = useRef(!profile.settings.tts);
+  const phaseRef = useRef<"lock" | "walk" | "rating">("lock");
   const spoken = useRef<Set<string>>(new Set());
   const lockAllDoneSpoken = useRef(false);
   mutedRef.current = muted;
+  phaseRef.current = phase;
 
   const speak = (text: string, priority = false, ignoreTtsSetting = false) => {
     speakCoach(text, profile, { priority, muted: mutedRef.current, ignoreTtsSetting });
@@ -147,9 +151,35 @@ export function WalkPlayer({
       spoken.current.add(cueMark);
       speak(cue);
     }
-    if (elapsedSec >= targetSec) setPhase("rating");
+    if (elapsedSec >= targetSec) {
+      if (!pausedAt.current) pausedAt.current = Date.now();
+      setPhase("rating");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (phaseRef.current === "walk") {
+        Alert.alert("ออกจากการเดิน?", "เวลาเดินรอบนี้จะไม่ถูกบันทึก", [
+          { text: "เดินต่อ", style: "cancel" },
+          { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
+        ]);
+        return true;
+      }
+      if (phaseRef.current === "rating") {
+        Alert.alert("ออกโดยไม่บันทึก?", "ผลเดินรอบนี้จะไม่ถูกบันทึก", [
+          { text: "อยู่หน้านี้", style: "cancel" },
+          { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
+        ]);
+        return true;
+      }
+      stopCoachSpeech();
+      onExit();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onExit]);
 
   const beginWalk = () => {
     walkStart.current = Date.now();
@@ -190,11 +220,15 @@ export function WalkPlayer({
   };
 
   const confirmExit = () => {
-    if (phase === "walk") {
-      Alert.alert("ออกจากการเดิน?", "เวลาเดินรอบนี้จะไม่ถูกบันทึก", [
-        { text: "เดินต่อ", style: "cancel" },
-        { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
-      ]);
+    if (phase === "walk" || phase === "rating") {
+      Alert.alert(
+        phase === "walk" ? "ออกจากการเดิน?" : "ออกโดยไม่บันทึก?",
+        "เวลาเดินรอบนี้จะไม่ถูกบันทึก",
+        [
+          { text: phase === "walk" ? "เดินต่อ" : "อยู่หน้านี้", style: "cancel" },
+          { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
+        ],
+      );
       return;
     }
     stopCoachSpeech();
@@ -206,7 +240,7 @@ export function WalkPlayer({
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       {keepAwakeEnabled && <KeepAwakeGuard />}
-      <StatusBar style="dark" />
+      <StatusBar style={isDark ? "light" : "dark"} />
       <ScrollView
         contentContainerStyle={[
           styles.page,
@@ -517,6 +551,16 @@ export function WalkPlayer({
               <Ionicons name="checkmark-circle" size={22} color={colors.onDark} />
               <Text style={[styles.primaryBtnText, { color: colors.onDark }]}>บันทึกผลเดิน</Text>
             </Pressable>
+
+            <Pressable
+              onPress={confirmExit}
+              style={({ pressed }) => [
+                styles.ghostBtn,
+                { borderColor: colors.line, opacity: pressed ? 0.75 : 1 },
+              ]}
+            >
+              <Text style={[styles.ghostBtnText, { color: colors.inkSoft }]}>ออกโดยไม่บันทึก</Text>
+            </Pressable>
           </>
         )}
       </ScrollView>
@@ -590,6 +634,11 @@ const styles = StyleSheet.create({
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
   },
   primaryBtnText: { fontSize: 16.5, fontWeight: "800" },
+  ghostBtn: {
+    minHeight: 56, borderRadius: 18, borderWidth: 1, marginTop: 10,
+    alignItems: "center", justifyContent: "center",
+  },
+  ghostBtnText: { fontSize: 16, fontWeight: "700" },
   card: { borderRadius: 22, borderWidth: 1, padding: 18, marginBottom: 12 },
   cardTitle: { fontSize: 18, fontWeight: "800", marginBottom: 12 },
   feelingRow: { flexDirection: "row", gap: 8 },

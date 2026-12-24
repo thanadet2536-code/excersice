@@ -1,9 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import React, { useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { BodyTrendChart, WalkBarChart } from "../components/Charts";
 import {
-  bodyLogDelta, formatThaiShortDate, streakDays, todayKey, weekStripStatus,
+  bodyLogDelta, formatThaiShortDate, streakDays, todayKey, validateBodyInput, weekStripStatus,
 } from "../domain";
 import type { BodyLog, SessionLog } from "../domain";
 import type { AppColors } from "../theme";
@@ -17,12 +17,14 @@ const FEELING_LABEL: Record<NonNullable<SessionLog["feeling"]>, string> = {
 
 export function ProgressTab({
   logs,
+  setLogs,
   bodyLogs,
   setBodyLogs,
   walkTargetMin,
   colors,
 }: {
   logs: SessionLog[];
+  setLogs: React.Dispatch<React.SetStateAction<SessionLog[]>>;
   bodyLogs: BodyLog[];
   setBodyLogs: React.Dispatch<React.SetStateAction<BodyLog[]>>;
   walkTargetMin: number;
@@ -31,6 +33,7 @@ export function ProgressTab({
   const [waist, setWaist] = useState("");
   const [weight, setWeight] = useState("");
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
 
   const hasWaistData = bodyLogs.some((b) => typeof b.waistCm === "number");
   const hasWeightData = bodyLogs.some((b) => typeof b.weightKg === "number");
@@ -52,25 +55,52 @@ export function ProgressTab({
         : metric;
 
   const handleSaveBody = () => {
-    const w = parseFloat(waist);
-    const kg = parseFloat(weight);
-    if (!Number.isFinite(w) && !Number.isFinite(kg)) return;
+    const check = validateBodyInput(waist, weight);
+    if (!check.ok) {
+      setInputError(check.error);
+      setSavedMsg(null);
+      return;
+    }
+    setInputError(null);
     const key = todayKey();
     setBodyLogs((prev) => {
       const existing = prev.find((b) => b.date === key);
       const nextEntry: BodyLog = {
         date: key,
-        waistCm: Number.isFinite(w) && w > 0 ? w : existing?.waistCm,
-        weightKg: Number.isFinite(kg) && kg > 0 ? kg : existing?.weightKg,
+        waistCm: check.waistCm !== undefined ? check.waistCm : existing?.waistCm,
+        weightKg: check.weightKg !== undefined ? check.weightKg : existing?.weightKg,
       };
       return [nextEntry, ...prev.filter((b) => b.date !== key)];
     });
-    if (Number.isFinite(w) && w > 0) setMetric("waist");
-    else if (Number.isFinite(kg) && kg > 0) setMetric("weight");
+    if (check.waistCm !== undefined) setMetric("waist");
+    else if (check.weightKg !== undefined) setMetric("weight");
     setWaist("");
     setWeight("");
     setSavedMsg("บันทึกค่าวันนี้เรียบร้อยแล้ว");
     setTimeout(() => setSavedMsg(null), 2600);
+  };
+
+  const confirmDeleteBody = (dateKey: string) => {
+    Alert.alert("ลบรายการวัดร่างกาย?", `ลบข้อมูลวันที่ ${formatThaiShortDate(dateKey)}`, [
+      { text: "ยกเลิก", style: "cancel" },
+      {
+        text: "ลบ",
+        style: "destructive",
+        onPress: () => setBodyLogs((prev) => prev.filter((b) => b.date !== dateKey)),
+      },
+    ]);
+  };
+
+  const confirmDeleteSession = (log: SessionLog) => {
+    const title = log.kind === "walk" ? "เดินเร็ว Zone 2" : "ฝึกท่าทาง";
+    Alert.alert("ลบประวัติการฝึก?", `${title} (${formatThaiShortDate(log.date)})`, [
+      { text: "ยกเลิก", style: "cancel" },
+      {
+        text: "ลบ",
+        style: "destructive",
+        onPress: () => setLogs((prev) => prev.filter((l) => l.id !== log.id)),
+      },
+    ]);
   };
 
   const formatDiff = (val: number | undefined, unit: string) => {
@@ -198,7 +228,7 @@ export function ProgressTab({
               placeholderTextColor={colors.muted}
               keyboardType="decimal-pad"
               value={waist}
-              onChangeText={setWaist}
+              onChangeText={(t) => { setWaist(t); if (inputError) setInputError(null); }}
             />
           </View>
           <View style={styles.inputCol}>
@@ -209,10 +239,17 @@ export function ProgressTab({
               placeholderTextColor={colors.muted}
               keyboardType="decimal-pad"
               value={weight}
-              onChangeText={setWeight}
+              onChangeText={(t) => { setWeight(t); if (inputError) setInputError(null); }}
             />
           </View>
         </View>
+
+        {inputError && (
+          <View style={[styles.errorToast, { backgroundColor: colors.redBg, borderColor: colors.red }]}>
+            <Ionicons name="alert-circle" size={16} color={colors.red} />
+            <Text style={[styles.errorToastText, { color: colors.red }]}>{inputError}</Text>
+          </View>
+        )}
 
         <Pressable
           onPress={handleSaveBody}
@@ -239,11 +276,21 @@ export function ProgressTab({
                 <Text style={[styles.bodyLogDate, { color: colors.inkSoft }]}>
                   {formatThaiShortDate(b.date)}
                 </Text>
-                <Text style={[styles.bodyLogVals, { color: colors.ink }]}>
-                  {b.waistCm !== undefined ? `เอว ${b.waistCm.toFixed(1)} ซม.` : ""}
-                  {b.waistCm !== undefined && b.weightKg !== undefined ? "  ·  " : ""}
-                  {b.weightKg !== undefined ? `หนัก ${b.weightKg.toFixed(1)} กก.` : ""}
-                </Text>
+                <View style={styles.bodyLogRight}>
+                  <Text style={[styles.bodyLogVals, { color: colors.ink }]}>
+                    {b.waistCm !== undefined ? `เอว ${b.waistCm.toFixed(1)} ซม.` : ""}
+                    {b.waistCm !== undefined && b.weightKg !== undefined ? "  ·  " : ""}
+                    {b.weightKg !== undefined ? `หนัก ${b.weightKg.toFixed(1)} กก.` : ""}
+                  </Text>
+                  <Pressable
+                    onPress={() => confirmDeleteBody(b.date)}
+                    hitSlop={10}
+                    accessibilityLabel={`ลบรายการวันที่ ${formatThaiShortDate(b.date)}`}
+                    style={styles.deleteBtn}
+                  >
+                    <Ionicons name="trash-outline" size={16} color={colors.muted} />
+                  </Pressable>
+                </View>
               </View>
             ))}
           </View>
@@ -291,9 +338,19 @@ export function ProgressTab({
                   <Text style={[styles.logTitle, { color: colors.ink }]}>
                     {l.kind === "walk" ? "เดินเร็ว Zone 2" : "ฝึกท่าทาง"}
                   </Text>
-                  <Text style={[styles.logDate, { color: colors.muted }]}>
-                    {formatThaiShortDate(l.date)}
-                  </Text>
+                  <View style={styles.logTopRight}>
+                    <Text style={[styles.logDate, { color: colors.muted }]}>
+                      {formatThaiShortDate(l.date)}
+                    </Text>
+                    <Pressable
+                      onPress={() => confirmDeleteSession(l)}
+                      hitSlop={10}
+                      accessibilityLabel="ลบประวัติการฝึกนี้"
+                      style={styles.deleteBtn}
+                    >
+                      <Ionicons name="trash-outline" size={16} color={colors.muted} />
+                    </Pressable>
+                  </View>
                 </View>
                 <View style={styles.logChips}>
                   <Text style={[styles.logMeta, { color: colors.inkSoft }]}>
@@ -377,11 +434,18 @@ const styles = StyleSheet.create({
     paddingVertical: 8, borderRadius: 12, marginTop: 8,
   },
   savedToastText: { fontSize: 13.5, fontWeight: "700" },
+  errorToast: {
+    flexDirection: "row", alignItems: "center", gap: 6,
+    paddingVertical: 9, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, marginTop: 10,
+  },
+  errorToastText: { flex: 1, fontSize: 13.5, fontWeight: "700", lineHeight: 19 },
   recentBody: { marginTop: 12 },
   bodyLogRow: {
     flexDirection: "row", justifyContent: "space-between", alignItems: "center",
     paddingVertical: 9, borderTopWidth: StyleSheet.hairlineWidth,
   },
+  bodyLogRight: { flexDirection: "row", alignItems: "center", gap: 8 },
+  deleteBtn: { padding: 4 },
   bodyLogDate: { fontSize: 13.5, fontWeight: "600" },
   bodyLogVals: { fontSize: 14, fontWeight: "700", fontVariant: ["tabular-nums"] },
   empty: {
@@ -394,6 +458,7 @@ const styles = StyleSheet.create({
   logIcon: { width: 38, height: 38, borderRadius: 13, alignItems: "center", justifyContent: "center", marginTop: 2 },
   logContent: { flex: 1, gap: 4 },
   logTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  logTopRight: { flexDirection: "row", alignItems: "center", gap: 8 },
   logTitle: { fontSize: 15.5, fontWeight: "800" },
   logDate: { fontSize: 13, fontWeight: "600" },
   logChips: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },

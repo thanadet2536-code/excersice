@@ -3,7 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View,
+  Alert, BackHandler, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View,
 } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -14,10 +14,10 @@ import { CATEGORIES, DISCLAIMER, EXERCISES, WALK, WEEK_PLAN, exerciseById } from
 import type { BlockId, Category, Exercise } from "./src/data";
 import {
   buildDetailFullNarration, buildExportJson, buildSession, buildVoiceSampleSpeech,
-  coachPersonaConfig, dayPlanGroups, defaultProfile, equipmentLabels, formatDuration,
-  formatTempoSummary, formatThaiShortDate, nextWalkTarget, planExerciseIds, programWeek,
-  pullExerciseIds, resolveRange, resolveText, shouldPromptMondayWaist, streakDays,
-  todayKey, weekStripStatus,
+  clampWalkTargetMin, coachPersonaConfig, dayActivityStatus, dayPlanGroups, defaultProfile,
+  equipmentLabels, formatDuration, formatTempoSummary, formatThaiShortDate, nextWalkTarget,
+  parseImportJson, planExerciseIds, programWeek, pullExerciseIds, resolveRange, resolveText,
+  setLevelWithWalkSync, shouldPromptMondayWaist, streakDays, todayKey, weekStripStatus,
 } from "./src/domain";
 import type { BodyLog, CoachPersona, Profile, SessionLog } from "./src/domain";
 import { ExerciseFigure } from "./src/components/ExerciseFigure";
@@ -265,7 +265,9 @@ function MainApp() {
   const normalEst = buildSession({ exerciseIds: ids, profile, week, quick: false }).estSec;
   const quickEst = buildSession({ exerciseIds: ids, profile, week, quick: true }).estSec;
   const activeEst = quick ? quickEst : normalEst;
-  const doneSelectedDay = logs.some((l) => l.date === todayKey(selectedDate) && l.kind === "workout" && l.completed);
+  const dayStatus = dayActivityStatus(logs, selectedDate);
+  const doneSelectedDay = dayStatus.workoutDone;
+  const doneWalkSelectedDay = dayStatus.walkDone;
   const showWaistPrompt = shouldPromptMondayWaist(bodyLogs, today);
   const streak = streakDays(logs, today);
 
@@ -331,11 +333,17 @@ function MainApp() {
                       </Text>
                       <Text style={[s.dayTag, selected && { color: C.lime }]}>{tag}</Text>
                       <View style={s.dayDotSlot}>
-                        {d.completed ? (
+                        {d.allPlannedDone ? (
                           <Ionicons
                             name="checkmark-circle"
                             size={14}
                             color={selected ? C.lime : C.green}
+                          />
+                        ) : d.partialDone ? (
+                          <Ionicons
+                            name="time"
+                            size={14}
+                            color={selected ? C.lime : C.amber}
                           />
                         ) : d.isToday ? (
                           <View style={[s.todayDot, { backgroundColor: selected ? C.lime : C.teal }]} />
@@ -405,21 +413,33 @@ function MainApp() {
             </View>
 
             {plan.walk ? (
-              <View style={s.walkHeroCard}>
+              <View style={[s.walkHeroCard, doneWalkSelectedDay && { borderColor: C.green, backgroundColor: C.greenBg }]}>
                 <View style={s.walkIconBox}>
-                  <Ionicons name="walk" size={26} color={C.blue} />
+                  <Ionicons name="walk" size={26} color={doneWalkSelectedDay ? C.green : C.blue} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={s.walkTitle}>เดินเร็ว Zone 2</Text>
+                  <View style={s.walkTitleRow}>
+                    <Text style={s.walkTitle}>เดินเร็ว Zone 2</Text>
+                    {doneWalkSelectedDay && (
+                      <View style={s.walkDonePill}>
+                        <Ionicons name="checkmark-circle" size={13} color={C.green} />
+                        <Text style={s.walkDonePillText}>เดินครบแล้ว</Text>
+                      </View>
+                    )}
+                  </View>
                   <Text style={s.walkSub}>
                     เป้าปัจจุบัน {profile.walkTargetMin} นาที · เช็กลิสต์ล็อกความสูงก่อนเดิน
                   </Text>
                 </View>
                 <Pressable
                   onPress={() => setScreen({ name: "walk" })}
-                  style={({ pressed }) => [s.walkStartBtn, pressed && { opacity: 0.85 }]}
+                  style={({ pressed }) => [
+                    s.walkStartBtn,
+                    doneWalkSelectedDay && { backgroundColor: C.green },
+                    pressed && { opacity: 0.85 },
+                  ]}
                 >
-                  <Text style={s.walkStartText}>เริ่มเดิน</Text>
+                  <Text style={s.walkStartText}>{doneWalkSelectedDay ? "เดินเพิ่ม" : "เริ่มเดิน"}</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -590,6 +610,7 @@ function MainApp() {
         {tab === "progress" && (
           <ProgressTab
             logs={logs}
+            setLogs={setLogs}
             bodyLogs={bodyLogs}
             setBodyLogs={setBodyLogs}
             walkTargetMin={profile.walkTargetMin}
@@ -603,6 +624,12 @@ function MainApp() {
             setProfile={setProfile}
             logs={logs}
             bodyLogs={bodyLogs}
+            onRestore={(restored) => {
+              setProfile(restored.profile);
+              setLogs(restored.logs);
+              setBodyLogs(restored.bodyLogs);
+              setQuick(Boolean(restored.profile.settings.quickDefault));
+            }}
             onCheckUpdate={() => updateRef.current?.checkManually()}
             onReset={() =>
               Alert.alert("รีเซ็ตโปรแกรม?", "ประวัติการฝึกและค่าที่บันทึกไว้ทั้งหมดจะถูกลบ", [
@@ -948,9 +975,17 @@ function Detail({
   useEffect(() => {
     configureCoachAudioMode(profile.settings.playInSilentMode !== false);
     getThaiVoices().catch(() => {});
-    return () => { stopCoachSpeech(); };
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      stopCoachSpeech();
+      onBack();
+      return true;
+    });
+    return () => {
+      sub.remove();
+      stopCoachSpeech();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onBack]);
 
   const toggleSpeakCue = () => {
     if (speakingMode === "cue") {
@@ -1123,6 +1158,7 @@ function Settings({
   setProfile,
   logs,
   bodyLogs,
+  onRestore,
   onReset,
   onCheckUpdate,
 }: {
@@ -1130,11 +1166,15 @@ function Settings({
   setProfile: React.Dispatch<React.SetStateAction<Profile>>;
   logs: SessionLog[];
   bodyLogs: BodyLog[];
+  onRestore: (data: { profile: Profile; logs: SessionLog[]; bodyLogs: BodyLog[] }) => void;
   onReset: () => void;
   onCheckUpdate: () => void;
 }) {
   const [thaiVoices, setThaiVoices] = useState<ThaiVoiceInfo[]>([]);
   const [voicesLoaded, setVoicesLoaded] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importErr, setImportErr] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -1187,6 +1227,31 @@ function Settings({
     } catch {
       Alert.alert("ส่งออกไม่สำเร็จ", "กรุณาลองใหม่อีกครั้ง");
     }
+  };
+
+  const handleConfirmImport = () => {
+    const parsed = parseImportJson(importText);
+    if (!parsed.ok) {
+      setImportErr(parsed.error);
+      return;
+    }
+    setImportErr(null);
+    Alert.alert(
+      "ยืนยันกู้คืนข้อมูลสำรอง?",
+      `${parsed.summaryTh}\nข้อมูลปัจจุบันในเครื่องจะถูกแทนที่ด้วยไฟล์สำรองนี้`,
+      [
+        { text: "ยกเลิก", style: "cancel" },
+        {
+          text: "กู้คืนข้อมูล",
+          onPress: () => {
+            onRestore({ profile: parsed.profile, logs: parsed.logs, bodyLogs: parsed.bodyLogs });
+            setImportOpen(false);
+            setImportText("");
+            Alert.alert("กู้คืนสำเร็จ", parsed.summaryTh);
+          },
+        },
+      ],
+    );
   };
 
   const testVoice = async () => {
@@ -1251,7 +1316,7 @@ function Settings({
         <Text style={[s.settingLabel, { marginTop: 16 }]}>ระดับการฝึก</Text>
         <View style={s.rowGap}>
           <Pressable
-            onPress={() => set({ level: "beginner" })}
+            onPress={() => setProfile((p) => setLevelWithWalkSync(p, "beginner"))}
             style={[s.pillChoice, profile.level === "beginner" && s.pillChoiceActive]}
           >
             <Text style={[s.pillChoiceText, profile.level === "beginner" && { color: C.onDark }]}>
@@ -1259,13 +1324,31 @@ function Settings({
             </Text>
           </Pressable>
           <Pressable
-            onPress={() => set({ level: "regular" })}
+            onPress={() => setProfile((p) => setLevelWithWalkSync(p, "regular"))}
             style={[s.pillChoice, profile.level === "regular" && s.pillChoiceActive]}
           >
             <Text style={[s.pillChoiceText, profile.level === "regular" && { color: C.onDark }]}>
               เดินประจำ
             </Text>
           </Pressable>
+        </View>
+
+        <Text style={[s.settingLabel, { marginTop: 16 }]}>
+          เป้าหมายเดินเร็ว Zone 2: {profile.walkTargetMin} นาที
+        </Text>
+        <View style={s.grid3}>
+          {[20, 25, 30, 35, 40, 45].map((mins) => {
+            const active = profile.walkTargetMin === mins;
+            return (
+              <Pressable
+                key={mins}
+                onPress={() => set({ walkTargetMin: clampWalkTargetMin(mins) })}
+                style={[s.gridOption3, active && s.gridOptionActive]}
+              >
+                <Text style={[s.gridOptionText, active && { color: C.onDark }]}>{mins} นาที</Text>
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -1479,6 +1562,14 @@ function Settings({
         </Pressable>
 
         <Pressable
+          onPress={() => { setImportErr(null); setImportOpen(true); }}
+          style={({ pressed }) => [s.softBtn, { marginTop: 10, backgroundColor: C.blueBg }, pressed && { opacity: 0.8 }]}
+        >
+          <Ionicons name="download-outline" size={20} color={C.blue} />
+          <Text style={[s.softBtnText, { color: C.blue }]}>กู้คืนข้อมูลสำรอง (JSON)</Text>
+        </Pressable>
+
+        <Pressable
           onPress={onReset}
           style={({ pressed }) => [s.dangerBtn, { marginTop: 10 }, pressed && { opacity: 0.85 }]}
         >
@@ -1493,6 +1584,48 @@ function Settings({
           </Text>
         </View>
       </View>
+
+      <Modal visible={importOpen} transparent animationType="fade" onRequestClose={() => setImportOpen(false)}>
+        <View style={s.modalBackdrop}>
+          <View style={s.modalSheet}>
+            <Text style={s.cardTitle}>กู้คืนข้อมูลสำรอง (JSON)</Text>
+            <Text style={[s.muted, { marginBottom: 10 }]}>
+              วางข้อความ JSON ที่เคยส่งออกจาก PostureCoach ลงในช่องด้านล่าง
+            </Text>
+            <TextInput
+              style={s.importInput}
+              placeholder='{"app":"PostureCoach", ...}'
+              placeholderTextColor={C.muted}
+              value={importText}
+              onChangeText={(t) => { setImportText(t); if (importErr) setImportErr(null); }}
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {importErr ? (
+              <View style={s.importErrBox}>
+                <Ionicons name="alert-circle" size={16} color={C.red} />
+                <Text style={s.importErrText}>{importErr}</Text>
+              </View>
+            ) : null}
+            <View style={[s.rowGap, { marginTop: 14 }]}>
+              <Pressable
+                onPress={() => setImportOpen(false)}
+                style={({ pressed }) => [s.stickySecondary, pressed && { opacity: 0.8 }]}
+              >
+                <Text style={s.stickySecondaryText}>ยกเลิก</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleConfirmImport}
+                style={({ pressed }) => [s.stickyPrimary, pressed && { opacity: 0.85 }]}
+              >
+                <Ionicons name="checkmark-circle" size={19} color={C.onDark} />
+                <Text style={s.stickyPrimaryText}>ตรวจและกู้คืน</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </>
   );
 }
@@ -1579,6 +1712,12 @@ const s = StyleSheet.create({
     alignItems: "center", justifyContent: "center",
   },
   walkTitle: { fontSize: 17, fontWeight: "800", color: C.ink },
+  walkTitleRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
+  walkDonePill: {
+    flexDirection: "row", alignItems: "center", gap: 3,
+    backgroundColor: C.card, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
+  },
+  walkDonePillText: { fontSize: 11.5, fontWeight: "800", color: C.green },
   walkSub: { fontSize: 13.5, color: C.inkSoft, lineHeight: 19, marginTop: 2 },
   walkStartBtn: {
     backgroundColor: C.blue, borderRadius: 14, minHeight: 46, paddingHorizontal: 14,
@@ -1776,6 +1915,11 @@ const s = StyleSheet.create({
     width: "48%", flexGrow: 1, minHeight: 50, borderRadius: 14,
     backgroundColor: C.mint, alignItems: "center", justifyContent: "center", paddingHorizontal: 8,
   },
+  grid3: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  gridOption3: {
+    width: "30%", flexGrow: 1, minHeight: 48, borderRadius: 14,
+    backgroundColor: C.mint, alignItems: "center", justifyContent: "center", paddingHorizontal: 6,
+  },
   gridOptionActive: { backgroundColor: C.deep },
   gridOptionText: { fontSize: 14.5, fontWeight: "800", color: C.deep, textAlign: "center" },
   rowGap: { flexDirection: "row", gap: 8 },
@@ -1813,4 +1957,21 @@ const s = StyleSheet.create({
     marginTop: 14, padding: 12, borderRadius: 14, backgroundColor: C.cardSoft,
   },
   privacyText: { flex: 1, fontSize: 13, lineHeight: 19, color: C.muted },
+  modalBackdrop: {
+    flex: 1, backgroundColor: C.overlay, justifyContent: "center", padding: 18,
+  },
+  modalSheet: {
+    backgroundColor: C.card, borderRadius: 24, padding: 20,
+    maxWidth: 560, width: "100%", alignSelf: "center",
+  },
+  importInput: {
+    borderWidth: 1, borderColor: C.line, backgroundColor: C.cardSoft, color: C.ink,
+    borderRadius: 14, padding: 12, fontSize: 13.5, minHeight: 130, textAlignVertical: "top",
+  },
+  importErrBox: {
+    flexDirection: "row", alignItems: "center", gap: 6,
+    backgroundColor: C.redBg, borderWidth: 1, borderColor: C.red,
+    borderRadius: 12, padding: 10, marginTop: 10,
+  },
+  importErrText: { flex: 1, fontSize: 13, fontWeight: "700", color: C.red, lineHeight: 18 },
 });

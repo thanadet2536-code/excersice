@@ -5,7 +5,8 @@ import * as Speech from "expo-speech";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  Alert, AppState, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput,
+  View, useWindowDimensions,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -19,7 +20,7 @@ import {
   buildCountdownSpeech, buildFinishWorkoutSpeech, buildHoldMilestoneSpeech,
   buildPrepSpeech, buildRestSpeech, buildSession, buildSwitchSpeech,
   buildWorkStartSpeech, exerciseProgressInSession, formatClock, formatDuration,
-  formatTempoSummary, nextStepPreview, resolveRange, resolveText, todayKey,
+  formatRepsTarget, formatTempoSummary, nextStepPreview, resolveRange, resolveText, todayKey,
 } from "../domain";
 import type { Profile, SessionLog, SessionStep } from "../domain";
 import type { AppColors } from "../theme";
@@ -64,6 +65,7 @@ export function LivePlayer({
   profile,
   week,
   colors,
+  isDark = false,
   onExit,
   onSave,
 }: {
@@ -72,11 +74,14 @@ export function LivePlayer({
   profile: Profile;
   week: number;
   colors: AppColors;
+  isDark?: boolean;
   onExit: () => void;
   onSave: (log: SessionLog) => void;
 }) {
   useKeepAwake();
   const insets = useSafeAreaInsets();
+  const { height: winHeight } = useWindowDimensions();
+  const isCompact = winHeight < 780;
   const { steps, estSec } = useMemo(
     () => buildSession({ exerciseIds: ids, profile, week, quick }),
     [ids, profile, week, quick],
@@ -85,6 +90,7 @@ export function LivePlayer({
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [finished, setFinished] = useState(false);
+  const [finishedDurationSec, setFinishedDurationSec] = useState<number | null>(null);
   const [feeling, setFeeling] = useState<SessionLog["feeling"]>("ok");
   const [note, setNote] = useState("");
   const [guidedOverride, setGuidedOverride] = useState<boolean | null>(null);
@@ -95,12 +101,15 @@ export function LivePlayer({
   const [now, setNow] = useState(Date.now());
 
   const startedAt = useRef(Date.now());
+  const sessionPausedMs = useRef(0);
+  const sessionPausedAt = useRef<number | null>(null);
   const stepStart = useRef(Date.now());
   const pausedAt = useRef<number | null>(null);
   const pausedMs = useRef(0);
   const extraMs = useRef(0);
   const pausedRef = useRef(false);
   const finishedRef = useRef(false);
+  const painOpenRef = useRef(false);
   const mutedRef = useRef(!profile.settings.tts);
   const lastCountdownRef = useRef<number | null>(null);
   const prepEndFiredRef = useRef(false);
@@ -114,6 +123,7 @@ export function LivePlayer({
 
   pausedRef.current = paused;
   finishedRef.current = finished;
+  painOpenRef.current = painOpen;
   mutedRef.current = muted;
 
   const speak = (text: string, priority = false, ignoreTtsSetting = false) => {
@@ -150,13 +160,37 @@ export function LivePlayer({
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState !== "active" && !pausedRef.current && !finishedRef.current) {
-        pausedAt.current = Date.now();
+        const ts = Date.now();
+        pausedAt.current = ts;
+        if (sessionPausedAt.current === null) sessionPausedAt.current = ts;
         setPaused(true);
         stopCoachSpeech();
       }
     });
     return () => sub.remove();
   }, []);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (painOpenRef.current) {
+        setPainOpen(false);
+        return true;
+      }
+      if (finishedRef.current) {
+        Alert.alert("ออกโดยไม่บันทึก?", "ผลรอบนี้จะไม่ถูกบันทึก", [
+          { text: "อยู่หน้านี้", style: "cancel" },
+          { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
+        ]);
+        return true;
+      }
+      Alert.alert("จบการฝึกกลางคัน?", "ผลรอบนี้จะไม่ถูกบันทึก", [
+        { text: "ฝึกต่อ", style: "cancel" },
+        { text: "ออก", style: "destructive", onPress: () => { stopCoachSpeech(); onExit(); } },
+      ]);
+      return true;
+    });
+    return () => sub.remove();
+  }, [onExit]);
 
   const step: SessionStep | undefined = steps[index];
   const ex = step ? exerciseById(step.exId) : undefined;
@@ -184,12 +218,30 @@ export function LivePlayer({
     setNow(Date.now());
   };
 
-  const goTo = (next: number) => {
-    if (next >= steps.length) {
-      setFinished(true);
+  const finishSession = (playEndCue: boolean) => {
+    const endTs = Date.now();
+    let totalPaused = sessionPausedMs.current;
+    if (sessionPausedAt.current !== null) {
+      totalPaused += endTs - sessionPausedAt.current;
+      sessionPausedAt.current = null;
+    }
+    const activeSec = Math.max(1, Math.round((endTs - startedAt.current - totalPaused) / 1000));
+    setFinishedDurationSec(activeSec);
+    setFinished(true);
+    if (playEndCue) {
       beep("done");
       buzz("success");
       speak(buildFinishWorkoutSpeech(profile), true);
+    }
+  };
+
+  const goTo = (next: number) => {
+    if (sessionPausedAt.current !== null) {
+      sessionPausedMs.current += Date.now() - sessionPausedAt.current;
+      sessionPausedAt.current = null;
+    }
+    if (next >= steps.length) {
+      finishSession(true);
       return;
     }
     setIndex(Math.max(0, next));
@@ -199,12 +251,16 @@ export function LivePlayer({
   };
 
   const completeStep = () => {
-    if (step && (step.type === "hold" || step.type === "reps")) done.current.add(step.exId);
+    if (step && (step.type === "hold" || step.type === "reps")) {
+      skipped.current.delete(step.exId);
+      done.current.add(step.exId);
+    }
     goTo(index + 1);
   };
 
   const skipExercise = () => {
     if (!step) return;
+    done.current.delete(step.exId);
     skipped.current.add(step.exId);
     const next = steps.findIndex((st, i) => i > index && st.type === "prep");
     goTo(next === -1 ? steps.length : next);
@@ -212,12 +268,19 @@ export function LivePlayer({
 
   const togglePause = () => {
     if (paused) {
-      if (pausedAt.current) pausedMs.current += Date.now() - pausedAt.current;
+      const ts = Date.now();
+      if (pausedAt.current) pausedMs.current += ts - pausedAt.current;
+      if (sessionPausedAt.current !== null) {
+        sessionPausedMs.current += ts - sessionPausedAt.current;
+        sessionPausedAt.current = null;
+      }
       pausedAt.current = null;
       setPaused(false);
-      setNow(Date.now());
+      setNow(ts);
     } else {
-      pausedAt.current = Date.now();
+      const ts = Date.now();
+      pausedAt.current = ts;
+      if (sessionPausedAt.current === null) sessionPausedAt.current = ts;
       setPaused(true);
       stopCoachSpeech();
     }
@@ -366,10 +429,10 @@ export function LivePlayer({
   if (finished || !step || !ex) {
     const total = new Set(ids).size;
     const completed = done.current.size >= Math.ceil(total * 0.8);
-    const totalDuration = Math.round((Date.now() - startedAt.current) / 1000);
+    const totalDuration = finishedDurationSec ?? Math.max(1, Math.round((Date.now() - startedAt.current - sessionPausedMs.current) / 1000));
     return (
       <View style={[styles.root, { backgroundColor: colors.bg }]}>
-        <StatusBar style="dark" />
+        <StatusBar style={isDark ? "light" : "dark"} />
         <ScrollView
           contentContainerStyle={[
             styles.page,
@@ -535,12 +598,13 @@ export function LivePlayer({
       };
     }
     if (step.type === "reps" && !guided) {
+      const target = formatRepsTarget(ex, step.reps);
       return {
         progress: 1,
-        mainText: `${step.reps}`,
-        topLabel: "เป้าหมายเซตนี้",
-        bottomLabel: `ครั้ง · เวลา ${formatClock(elapsedSec)}`,
-        mainFontSize: 86,
+        mainText: target.mainText,
+        topLabel: target.topLabel,
+        bottomLabel: `${target.subLabel} · เวลา ${formatClock(elapsedSec)}`,
+        mainFontSize: isCompact ? 80 : 84,
       };
     }
     return {
@@ -548,7 +612,7 @@ export function LivePlayer({
       mainText: formatClock(remainingSec),
       topLabel: step.type === "rest" ? "พักอีก" : step.type === "prep" ? "เริ่มใน" : undefined,
       bottomLabel: step.type === "switch" && ex.sideLabels ? `เตรียม: ${ex.sideLabels[1]}` : undefined,
-      mainFontSize: 84,
+      mainFontSize: isCompact ? 80 : 84,
     };
   })();
 
@@ -560,11 +624,12 @@ export function LivePlayer({
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
-      <StatusBar style="dark" />
+      <StatusBar style={isDark ? "light" : "dark"} />
       <ScrollView
+        style={{ flex: 1 }}
         contentContainerStyle={[
           styles.playerPage,
-          { paddingTop: insets.top + 10, paddingBottom: Math.max(insets.bottom + 22, 28) },
+          { paddingTop: insets.top + 8, paddingBottom: 14 },
         ]}
         showsVerticalScrollIndicator={false}
       >
@@ -654,11 +719,11 @@ export function LivePlayer({
           </View>
         </View>
 
-        <View style={{ marginBottom: 14 }}>
+        <View style={{ marginBottom: isCompact ? 8 : 12 }}>
           <ExerciseFigure
             exerciseId={step.type === "rest" && previewEx ? previewEx.id : ex.id}
             colors={colors}
-            height={186}
+            height={isCompact ? 132 : 164}
             paused={paused}
           />
           {step.type === "rest" && previewEx ? (
@@ -684,7 +749,7 @@ export function LivePlayer({
             bottomLabel={ringProps.bottomLabel}
             textColor={colors.ink}
             mutedColor={colors.muted}
-            size={266}
+            size={isCompact ? 216 : 246}
             mainFontSize={ringProps.mainFontSize}
           />
           {step.type === "reps" && !guided && tempoSummary ? (
@@ -796,14 +861,25 @@ export function LivePlayer({
           <Ionicons name="warning" size={18} color={colors.red} />
           <Text style={[styles.redFlagText, { color: colors.red }]}>{ex.red_flag}</Text>
         </View>
+      </ScrollView>
 
-        <View style={styles.controlsWrap}>
+      <View
+        style={[
+          styles.controlDock,
+          {
+            backgroundColor: colors.card,
+            borderTopColor: colors.line,
+            paddingBottom: Math.max(insets.bottom, 12),
+          },
+        ]}
+      >
+        <View style={styles.controlDockInner}>
           {step.type === "reps" && !guided && (
             <Pressable
               onPress={completeStep}
               style={({ pressed }) => [
                 styles.primaryBtn,
-                { backgroundColor: colors.coral, minHeight: 62, opacity: pressed ? 0.85 : 1 },
+                { backgroundColor: colors.coral, minHeight: 58, opacity: pressed ? 0.85 : 1 },
               ]}
             >
               <Ionicons name="checkmark-circle" size={24} color={colors.onDark} />
@@ -818,7 +894,7 @@ export function LivePlayer({
               onPress={() => goTo(elapsedSec > 3 ? index : index - 1)}
               style={({ pressed }) => [
                 styles.transportBtn,
-                { backgroundColor: colors.card, borderColor: colors.line, opacity: pressed ? 0.8 : 1 },
+                { backgroundColor: colors.cardSoft, borderColor: colors.line, opacity: pressed ? 0.8 : 1 },
               ]}
             >
               <Ionicons name="play-skip-back" size={20} color={colors.ink} />
@@ -843,7 +919,7 @@ export function LivePlayer({
               onPress={completeStep}
               style={({ pressed }) => [
                 styles.transportBtn,
-                { backgroundColor: colors.card, borderColor: colors.line, opacity: pressed ? 0.8 : 1 },
+                { backgroundColor: colors.cardSoft, borderColor: colors.line, opacity: pressed ? 0.8 : 1 },
               ]}
             >
               <Ionicons name="play-skip-forward" size={20} color={colors.ink} />
@@ -885,7 +961,7 @@ export function LivePlayer({
               onPress={skipExercise}
               style={({ pressed }) => [
                 styles.utilityBtn,
-                { backgroundColor: colors.card, borderColor: colors.line, opacity: pressed ? 0.8 : 1 },
+                { backgroundColor: colors.cardSoft, borderColor: colors.line, opacity: pressed ? 0.8 : 1 },
               ]}
             >
               <Ionicons name="play-forward-outline" size={18} color={colors.inkSoft} />
@@ -909,7 +985,7 @@ export function LivePlayer({
             </Pressable>
           </View>
         </View>
-      </ScrollView>
+      </View>
 
       <Modal visible={painOpen} transparent animationType="slide">
         <View style={[styles.modalBackdrop, { backgroundColor: colors.overlay }]}>
@@ -936,7 +1012,7 @@ export function LivePlayer({
                 <Text style={[styles.primaryBtnText, { color: colors.deep }]}>ข้ามท่านี้</Text>
               </Pressable>
               <Pressable
-                onPress={() => { setPainOpen(false); setFinished(true); }}
+                onPress={() => { setPainOpen(false); finishSession(false); }}
                 style={[styles.ghostBtn, { borderColor: colors.line }]}
               >
                 <Text style={[styles.ghostBtnText, { color: colors.inkSoft }]}>จบการฝึก</Text>
@@ -1012,7 +1088,17 @@ const styles = StyleSheet.create({
     borderRadius: 16, borderWidth: 1, padding: 12, marginTop: 10,
   },
   redFlagText: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: "700" },
-  controlsWrap: { gap: 10, marginTop: 14 },
+  controlDock: {
+    borderTopWidth: 1,
+    paddingTop: 10,
+    paddingHorizontal: 14,
+  },
+  controlDockInner: {
+    gap: 8,
+    maxWidth: 720,
+    width: "100%",
+    alignSelf: "center",
+  },
   primaryBtn: {
     minHeight: 56, borderRadius: 18, paddingHorizontal: 18,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
@@ -1023,16 +1109,16 @@ const styles = StyleSheet.create({
     alignItems: "center", justifyContent: "center",
   },
   ghostBtnText: { fontSize: 16, fontWeight: "700" },
-  transportRow: { flexDirection: "row", gap: 10 },
+  transportRow: { flexDirection: "row", gap: 8 },
   transportBtn: {
-    flex: 1, minHeight: 60, borderRadius: 18, borderWidth: 1,
+    flex: 1, minHeight: 56, borderRadius: 16, borderWidth: 1,
     alignItems: "center", justifyContent: "center", gap: 2,
   },
   transportMain: { flex: 1.5, flexDirection: "row", gap: 8 },
   transportText: { fontSize: 14.5, fontWeight: "800" },
-  utilityRow: { flexDirection: "row", gap: 10 },
+  utilityRow: { flexDirection: "row", gap: 8 },
   utilityBtn: {
-    flex: 1, minHeight: 50, borderRadius: 15, borderWidth: 1,
+    flex: 1, minHeight: 46, borderRadius: 14, borderWidth: 1,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
   },
   utilityText: { fontSize: 14.5, fontWeight: "700" },
