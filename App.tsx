@@ -1,9 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, BackHandler, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View,
+  Alert, BackHandler, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput,
+  View, useColorScheme,
 } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -20,7 +22,7 @@ import {
   parseImportJson, planExerciseIds, programWeek, pullExerciseIds, resolveRange, resolveText,
   setLevelWithWalkSync, shouldPromptMondayWaist, streakDays, todayKey, weekStripStatus,
 } from "./src/domain";
-import type { BodyLog, CoachPersona, Profile, SessionLog } from "./src/domain";
+import type { BodyLog, CoachPersona, Profile, SessionLog, ThemeMode } from "./src/domain";
 import { ExerciseFigure } from "./src/components/ExerciseFigure";
 import { UpdateManager } from "./src/components/UpdateManager";
 import type { UpdateManagerHandle } from "./src/components/UpdateManager";
@@ -28,6 +30,7 @@ import { getInstalledVersion } from "./src/update/updateService";
 import { LivePlayer } from "./src/screens/LivePlayer";
 import { ProgressTab } from "./src/screens/ProgressTab";
 import { WalkPlayer } from "./src/screens/WalkPlayer";
+import { thaiFont } from "./src/theme";
 import type { AppColors } from "./src/theme";
 
 export const C: AppColors = {
@@ -61,6 +64,46 @@ export const C: AppColors = {
   track: "#E5EAE6",
 };
 
+const LIGHT_C: AppColors = C;
+
+export const C_DARK: AppColors = {
+  bg: "#0D1A15",
+  card: "#14261F",
+  cardSoft: "#1B3128",
+  line: "#274438",
+  ink: "#EEF6F1",
+  inkSoft: "#BFD4C9",
+  muted: "#89A497",
+  onDark: "#FFFFFF",
+  onDarkSoft: "#D6EAE1",
+  deep: "#114234",
+  teal: "#27B29B",
+  mint: "#C7ECE0",
+  lime: "#D2EC73",
+  coral: "#E55A35",
+  coralSoft: "#351B15",
+  cream: "#2C2618",
+  green: "#22A86E",
+  greenBg: "#10291D",
+  blue: "#3B82F6",
+  blueBg: "#142642",
+  amber: "#F59E0B",
+  amberBg: "#332410",
+  red: "#E1493E",
+  redBg: "#361818",
+  overlay: "rgba(4, 10, 8, 0.72)",
+  heroBlob1: "rgba(210, 236, 115, 0.14)",
+  heroBlob2: "rgba(229, 90, 53, 0.20)",
+  track: "#223A30",
+};
+
+type AppStyles = ReturnType<typeof createStyles>;
+const ThemeContext = createContext<{ colors: AppColors; isDark: boolean; s: AppStyles }>({
+  colors: LIGHT_C,
+  isDark: false,
+  s: createStyles(LIGHT_C, false),
+});
+
 type Tab = "today" | "library" | "progress" | "settings";
 type Screen =
   | { name: "main" }
@@ -83,19 +126,19 @@ const PULL_DESC: Record<Profile["pullChoice"], string> = {
   both: "ฝึกครบทั้งท่าดึงยางและท่าดัมเบล",
 };
 
-function catAccent(cat: Category | BlockId): { fg: string; bg: string } {
+function catAccent(cat: Category | BlockId, colors: AppColors): { fg: string; bg: string } {
   switch (cat) {
     case "release":
-      return { fg: C.amber, bg: C.amberBg };
+      return { fg: colors.amber, bg: colors.amberBg };
     case "core":
-      return { fg: C.teal, bg: C.mint };
+      return { fg: colors.teal, bg: colors.mint };
     case "neck_shoulder":
-      return { fg: C.blue, bg: C.blueBg };
+      return { fg: colors.blue, bg: colors.blueBg };
     case "upper":
-      return { fg: C.coral, bg: C.coralSoft };
+      return { fg: colors.coral, bg: colors.coralSoft };
     case "lower":
     case "strength":
-      return { fg: C.deep, bg: C.cardSoft };
+      return { fg: colors.deep, bg: colors.cardSoft };
   }
 }
 
@@ -115,15 +158,22 @@ function formatThaiFullDate(dateKey: string): string {
 }
 
 export default function App() {
+  const [fontsLoaded] = useFonts({
+    NotoSansThai_400Regular: require("./assets/fonts/NotoSansThai-Regular.ttf"),
+    NotoSansThai_600SemiBold: require("./assets/fonts/NotoSansThai-SemiBold.ttf"),
+    NotoSansThai_700Bold: require("./assets/fonts/NotoSansThai-Bold.ttf"),
+    NotoSansThai_800ExtraBold: require("./assets/fonts/NotoSansThai-ExtraBold.ttf"),
+  });
   return (
     <SafeAreaProvider>
-      <MainApp />
+      <MainApp fontsLoaded={Boolean(fontsLoaded)} />
     </SafeAreaProvider>
   );
 }
 
-function MainApp() {
+function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
   const insets = useSafeAreaInsets();
+  const systemScheme = useColorScheme();
   const [loaded, setLoaded] = useState(false);
   const [profile, setProfile] = useState<Profile>(() => defaultProfile());
   const [logs, setLogs] = useState<SessionLog[]>([]);
@@ -135,6 +185,12 @@ function MainApp() {
   const [libFilter, setLibFilter] = useState<"all" | Category>("all");
   const [showWalkLock, setShowWalkLock] = useState(false);
   const updateRef = useRef<UpdateManagerHandle>(null);
+
+  const themeMode = profile.settings.themeMode ?? "system";
+  const isDark = themeMode === "dark" || (themeMode === "system" && systemScheme === "dark");
+  const C = isDark ? C_DARK : LIGHT_C;
+  const s = useMemo(() => createStyles(C, fontsLoaded), [C, fontsLoaded]);
+  const themeVal = useMemo(() => ({ colors: C, isDark, s }), [C, isDark, s]);
 
   useEffect(() => {
     AsyncStorage.getItem(STORE_KEY).then((raw) => {
@@ -185,72 +241,84 @@ function MainApp() {
 
   if (!loaded) {
     return (
-      <View style={[s.root, s.center]}>
-        <StatusBar style="dark" />
-        <View style={s.splashLogo}>
-          <Ionicons name="body" size={34} color={C.lime} />
+      <ThemeContext.Provider value={themeVal}>
+        <View style={[s.root, s.center]}>
+          <StatusBar style={isDark ? "light" : "dark"} />
+          <View style={s.splashLogo}>
+            <Ionicons name="body" size={34} color={C.lime} />
+          </View>
+          <Text style={s.h1}>PostureCoach</Text>
+          <Text style={s.muted}>กำลังเปิดโปรแกรม…</Text>
         </View>
-        <Text style={s.h1}>PostureCoach</Text>
-        <Text style={s.muted}>กำลังเปิดโปรแกรม…</Text>
-      </View>
+      </ThemeContext.Provider>
     );
   }
 
   if (!profile.disclaimerAcceptedAt) {
     return (
-      <Onboarding
-        onDone={(p) => {
-          setProfile(p);
-          setQuick(p.settings.quickDefault);
-          setSelectedDateKey(todayKey());
-        }}
-      />
+      <ThemeContext.Provider value={themeVal}>
+        <Onboarding
+          onDone={(p) => {
+            setProfile(p);
+            setQuick(p.settings.quickDefault);
+            setSelectedDateKey(todayKey());
+          }}
+        />
+      </ThemeContext.Provider>
     );
   }
 
   if (screen.name === "detail") {
     return (
-      <Detail
-        id={screen.id}
-        profile={profile}
-        week={week}
-        painCount={painCounts[screen.id] ?? 0}
-        onBack={() => setScreen({ name: "main" })}
-        onTry={() => setScreen({ name: "player", ids: [screen.id], quick: false })}
-      />
+      <ThemeContext.Provider value={themeVal}>
+        <Detail
+          id={screen.id}
+          profile={profile}
+          week={week}
+          painCount={painCounts[screen.id] ?? 0}
+          onBack={() => setScreen({ name: "main" })}
+          onTry={() => setScreen({ name: "player", ids: [screen.id], quick: false })}
+        />
+      </ThemeContext.Provider>
     );
   }
 
   if (screen.name === "player") {
     return (
-      <LivePlayer
-        ids={screen.ids}
-        quick={screen.quick}
-        profile={profile}
-        week={week}
-        colors={C}
-        onExit={() => setScreen({ name: "main" })}
-        onSave={(log) => {
-          setLogs((prev) => [log, ...prev]);
-          setScreen({ name: "main" });
-          setTab("progress");
-        }}
-      />
+      <ThemeContext.Provider value={themeVal}>
+        <LivePlayer
+          ids={screen.ids}
+          quick={screen.quick}
+          profile={profile}
+          week={week}
+          colors={C}
+          isDark={isDark}
+          onExit={() => setScreen({ name: "main" })}
+          onSave={(log) => {
+            setLogs((prev) => [log, ...prev]);
+            setScreen({ name: "main" });
+            setTab("progress");
+          }}
+        />
+      </ThemeContext.Provider>
     );
   }
 
   if (screen.name === "walk") {
     return (
-      <WalkPlayer
-        profile={profile}
-        colors={C}
-        onExit={() => setScreen({ name: "main" })}
-        onSave={(log) => {
-          setLogs((prev) => [log, ...prev]);
-          setScreen({ name: "main" });
-          setTab("progress");
-        }}
-      />
+      <ThemeContext.Provider value={themeVal}>
+        <WalkPlayer
+          profile={profile}
+          colors={C}
+          isDark={isDark}
+          onExit={() => setScreen({ name: "main" })}
+          onSave={(log) => {
+            setLogs((prev) => [log, ...prev]);
+            setScreen({ name: "main" });
+            setTab("progress");
+          }}
+        />
+      </ThemeContext.Provider>
     );
   }
 
@@ -284,9 +352,10 @@ function MainApp() {
   ];
 
   return (
-    <View style={s.root}>
-      <StatusBar style="dark" />
-      <ScrollView
+    <ThemeContext.Provider value={themeVal}>
+      <View style={s.root}>
+        <StatusBar style={isDark ? "light" : "dark"} />
+        <ScrollView
         contentContainerStyle={[
           s.page,
           { paddingTop: insets.top + 14, paddingBottom: Math.max(insets.bottom + 94, 108) },
@@ -467,7 +536,7 @@ function MainApp() {
             </View>
 
             {groups.map((g) => {
-              const accent = catAccent(g.blockId);
+              const accent = catAccent(g.blockId, C);
               return (
                 <View key={g.blockId} style={s.groupWrap}>
                   <View style={s.groupHeader}>
@@ -611,7 +680,7 @@ function MainApp() {
             )}
 
             {filteredCategories.map((cat) => {
-              const accent = catAccent(cat);
+              const accent = catAccent(cat, C);
               const items = EXERCISES.filter((e) => e.category === cat);
               return (
                 <View key={cat} style={s.groupWrap}>
@@ -704,7 +773,8 @@ function MainApp() {
           );
         })}
       </View>
-    </View>
+      </View>
+    </ThemeContext.Provider>
   );
 }
 
@@ -725,6 +795,7 @@ function ExerciseRow({
   painCount: number;
   onPress: () => void;
 }) {
+  const { colors: C, s } = useContext(ThemeContext);
   return (
     <Pressable
       onPress={onPress}
@@ -758,6 +829,7 @@ function ExerciseRow({
 }
 
 function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
+  const { colors: C, isDark, s } = useContext(ThemeContext);
   const insets = useSafeAreaInsets();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [accepted, setAccepted] = useState(false);
@@ -783,7 +855,7 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
 
   return (
     <View style={s.root}>
-      <StatusBar style="dark" />
+      <StatusBar style={isDark ? "light" : "dark"} />
       <View style={[s.obTop, { paddingTop: insets.top + 14 }]}>
         <Text style={s.obStepText}>ขั้นตอน {step} / 3</Text>
         <View style={s.obBarTrack}>
@@ -997,11 +1069,12 @@ function Detail({
   onBack: () => void;
   onTry: () => void;
 }) {
+  const { colors: C, isDark, s } = useContext(ThemeContext);
   const insets = useSafeAreaInsets();
   const [speakingMode, setSpeakingMode] = useState<"none" | "cue" | "full">("none");
   const [showFullGuide, setShowFullGuide] = useState(false);
   const ex = exerciseById(id);
-  const accent = catAccent(ex.category);
+  const accent = catAccent(ex.category, C);
   const tempoSummary = formatTempoSummary(ex.tempo);
 
   useEffect(() => {
@@ -1049,7 +1122,7 @@ function Detail({
 
   return (
     <View style={s.root}>
-      <StatusBar style="dark" />
+      <StatusBar style={isDark ? "light" : "dark"} />
       <View style={[s.detailTopBar, { paddingTop: insets.top + 8 }]}>
         <Pressable
           onPress={() => { stopCoachSpeech(); onBack(); }}
@@ -1222,6 +1295,7 @@ function Settings({
   onReset: () => void;
   onCheckUpdate: () => void;
 }) {
+  const { colors: C, s } = useContext(ThemeContext);
   const [thaiVoices, setThaiVoices] = useState<ThaiVoiceInfo[]>([]);
   const [voicesLoaded, setVoicesLoaded] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -1347,6 +1421,31 @@ function Settings({
     <>
       <Text style={s.h1}>ตั้งค่า</Text>
       <Text style={[s.muted, { marginBottom: 14 }]}>ปรับให้เหมาะกับอุปกรณ์และจังหวะการฝึกของคุณ</Text>
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>หน้าตาและโหมดสีหน้าจอ</Text>
+        <View style={s.rowGap}>
+          {([
+            ["system", "ตามเครื่อง"],
+            ["light", "โหมดสว่าง"],
+            ["dark", "โหมดมืด"],
+          ] as [ThemeMode, string][]).map(([mode, label]) => {
+            const active = (profile.settings.themeMode ?? "system") === mode;
+            return (
+              <Pressable
+                key={mode}
+                onPress={() => setSetting({ themeMode: mode })}
+                style={[s.pillChoice, active && s.pillChoiceActive]}
+              >
+                <Text style={[s.pillChoiceText, active && { color: C.onDark }]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={[s.muted, { marginTop: 8, fontSize: 13 }]}>
+          โหมดมืดช่วยถนอมสายตาเวลาฝึกท่าในห้องแสงน้อยหรือก่อนนอนครับ
+        </Text>
+      </View>
 
       <View style={s.card}>
         <Text style={s.cardTitle}>อุปกรณ์และโปรแกรม</Text>
@@ -1737,7 +1836,9 @@ function Settings({
   );
 }
 
-const s = StyleSheet.create({
+function createStyles(C: AppColors, fontsLoaded: boolean) {
+  const f = (w: "400" | "600" | "700" | "800") => thaiFont(w, fontsLoaded);
+  return StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   center: { alignItems: "center", justifyContent: "center", gap: 10 },
   splashLogo: {
@@ -1746,15 +1847,15 @@ const s = StyleSheet.create({
   },
   page: { paddingHorizontal: 18, maxWidth: 740, width: "100%", alignSelf: "center" },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
-  headerMeta: { fontSize: 13.5, fontWeight: "700", color: C.teal },
-  brandTitle: { fontSize: 28, fontWeight: "800", color: C.ink, letterSpacing: -0.5, marginTop: 1 },
+  headerMeta: { fontSize: 13.5, ...f("700"), color: C.teal },
+  brandTitle: { fontSize: 28, ...f("800"), color: C.ink, letterSpacing: -0.5, marginTop: 1 },
   streakPill: {
     flexDirection: "row", alignItems: "center", gap: 5,
     backgroundColor: C.card, borderWidth: 1, borderColor: C.line,
     borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8,
   },
-  streakNum: { fontSize: 19, fontWeight: "800", color: C.ink, fontVariant: ["tabular-nums"] },
-  streakLabel: { fontSize: 13, fontWeight: "700", color: C.muted },
+  streakNum: { fontSize: 19, ...f("800"), color: C.ink, fontVariant: ["tabular-nums"] },
+  streakLabel: { fontSize: 13, ...f("700"), color: C.muted },
   weekCard: {
     backgroundColor: C.card, borderRadius: 20, borderWidth: 1, borderColor: C.line,
     padding: 10, marginBottom: 14,
@@ -1766,15 +1867,15 @@ const s = StyleSheet.create({
   },
   dayTileToday: { backgroundColor: C.mint, borderWidth: 1, borderColor: C.teal },
   dayTileSelected: { backgroundColor: C.deep },
-  dayLabel: { fontSize: 12.5, fontWeight: "800", color: C.ink },
-  dayTag: { fontSize: 10.5, fontWeight: "700", color: C.muted },
+  dayLabel: { fontSize: 12.5, ...f("800"), color: C.ink },
+  dayTag: { fontSize: 10.5, ...f("700"), color: C.muted },
   dayDotSlot: { height: 15, alignItems: "center", justifyContent: "center" },
   todayDot: { width: 6, height: 6, borderRadius: 99 },
   backTodayRow: {
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5,
     marginTop: 8, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line,
   },
-  backTodayText: { fontSize: 13, fontWeight: "700", color: C.teal },
+  backTodayText: { fontSize: 13, ...f("700"), color: C.teal },
   hero: {
     backgroundColor: C.deep, borderRadius: 28, padding: 22, overflow: "hidden", marginBottom: 12,
   },
@@ -1787,19 +1888,19 @@ const s = StyleSheet.create({
     backgroundColor: C.heroBlob2, right: 48, bottom: -68,
   },
   heroTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  heroKicker: { color: C.lime, fontWeight: "800", fontSize: 13 },
+  heroKicker: { color: C.lime, ...f("800"), fontSize: 13 },
   doneBadge: {
     flexDirection: "row", alignItems: "center", gap: 4,
     backgroundColor: C.lime, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999,
   },
-  doneBadgeText: { fontSize: 12, fontWeight: "800", color: C.deep },
-  heroTitle: { color: C.onDark, fontSize: 29, lineHeight: 37, fontWeight: "800", marginTop: 6 },
-  heroSub: { color: C.onDarkSoft, fontSize: 15.5, marginTop: 4, lineHeight: 22 },
+  doneBadgeText: { fontSize: 12, ...f("800"), color: C.deep },
+  heroTitle: { color: C.onDark, fontSize: 29, lineHeight: 37, ...f("800"), marginTop: 6 },
+  heroSub: { color: C.onDarkSoft, fontSize: 15.5, ...f("400"), marginTop: 4, lineHeight: 22 },
   heroCta: {
     backgroundColor: C.coral, borderRadius: 18, minHeight: 60, marginTop: 18,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
   },
-  heroCtaText: { color: C.onDark, fontSize: 18, fontWeight: "800" },
+  heroCtaText: { color: C.onDark, fontSize: 18, ...f("800") },
   modeCard: { marginBottom: 12 },
   modeSeg: {
     flexDirection: "row", backgroundColor: C.cardSoft, borderRadius: 18,
@@ -1916,15 +2017,15 @@ const s = StyleSheet.create({
   lockMiniItem: { flexDirection: "row", gap: 8 },
   lockMiniNum: { fontSize: 13.5, fontWeight: "800", color: C.blue },
   lockMiniText: { flex: 1, fontSize: 13.5, lineHeight: 20, color: C.inkSoft },
-  h1: { fontSize: 28, fontWeight: "800", color: C.ink, letterSpacing: -0.4 },
-  muted: { fontSize: 14.5, lineHeight: 21, color: C.muted },
-  body: { fontSize: 16, lineHeight: 24, color: C.ink },
+  h1: { fontSize: 28, ...f("800"), color: C.ink, letterSpacing: -0.4 },
+  muted: { fontSize: 14.5, lineHeight: 21, ...f("400"), color: C.muted },
+  body: { fontSize: 16, lineHeight: 24, ...f("400"), color: C.ink },
   card: {
     backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.line,
     padding: 18, marginBottom: 12,
   },
-  cardTitle: { fontSize: 18, fontWeight: "800", color: C.ink, marginBottom: 10 },
-  cardTitleNoMargin: { fontSize: 17.5, fontWeight: "800", color: C.ink },
+  cardTitle: { fontSize: 18, ...f("800"), color: C.ink, marginBottom: 10 },
+  cardTitleNoMargin: { fontSize: 17.5, ...f("800"), color: C.ink },
   tabBar: {
     position: "absolute", left: 0, right: 0, bottom: 0,
     flexDirection: "row", backgroundColor: C.card,
@@ -2098,5 +2199,6 @@ const s = StyleSheet.create({
     backgroundColor: C.redBg, borderWidth: 1, borderColor: C.red,
     borderRadius: 12, padding: 10, marginTop: 10,
   },
-  importErrText: { flex: 1, fontSize: 13, fontWeight: "700", color: C.red, lineHeight: 18 },
+  importErrText: { flex: 1, fontSize: 13, ...f("700"), color: C.red, lineHeight: 18 },
 });
+}

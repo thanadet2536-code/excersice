@@ -93,32 +93,43 @@ writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 console.log(`manifest: ${manifestPath}`);
 console.log(JSON.stringify(manifest, null, 2));
 
-const apkCmd = [
-  "wrangler", "r2", "object", "put", `${bucket}/${apkKey}`,
+const wranglerArgsApk = [
+  "r2", "object", "put", `${bucket}/${apkKey}`,
   "--file", apkPath,
   "--content-type", "application/vnd.android.package-archive",
   "--cache-control", "public, max-age=31536000, immutable",
   "--remote",
 ];
-const manifestCmd = [
-  "wrangler", "r2", "object", "put", `${bucket}/${manifestKey}`,
+const wranglerArgsManifest = [
+  "r2", "object", "put", `${bucket}/${manifestKey}`,
   "--file", resolve(manifestPath),
-  "--content-type", "application/json",
+  "--content-type", "application/json; charset=utf-8",
   "--cache-control", "no-cache",
   "--remote",
 ];
 
+function resolveWranglerRunner() {
+  const isWin = process.platform === "win32";
+  try {
+    execFileSync(isWin ? "wrangler.cmd" : "wrangler", ["--version"], { stdio: "ignore", shell: isWin });
+    return { cmd: isWin ? "wrangler.cmd" : "wrangler", prefix: [], shell: isWin };
+  } catch {
+    return { cmd: isWin ? "npx.cmd" : "npx", prefix: ["--yes", "wrangler@4"], shell: isWin };
+  }
+}
+
 if (!args.upload) {
   console.log("\n[dry-run] ยังไม่อัปโหลด คำสั่งที่จะใช้จริง:");
-  console.log("  " + apkCmd.join(" "));
-  console.log("  " + manifestCmd.join(" "));
-  console.log("\nใส่ --upload เพื่ออัปโหลดจริง (ต้อง login wrangler ก่อน)");
+  console.log("  wrangler " + wranglerArgsApk.join(" "));
+  console.log("  wrangler " + wranglerArgsManifest.join(" "));
+  console.log("\nใส่ --upload เพื่ออัปโหลดจริง (ต้อง login wrangler หรือตั้ง CLOUDFLARE_API_TOKEN ก่อน)");
 } else {
+  const runner = resolveWranglerRunner();
   // APK first, manifest last: clients must never see a manifest pointing
   // at an APK that is not fully uploaded yet.
   console.log("\nกำลังอัปโหลด APK…");
-  execFileSync(apkCmd[0], apkCmd.slice(1), { stdio: "inherit" });
+  execFileSync(runner.cmd, [...runner.prefix, ...wranglerArgsApk], { stdio: "inherit", shell: runner.shell });
   console.log("กำลังอัปโหลด manifest…");
-  execFileSync(manifestCmd[0], manifestCmd.slice(1), { stdio: "inherit" });
+  execFileSync(runner.cmd, [...runner.prefix, ...wranglerArgsManifest], { stdio: "inherit", shell: runner.shell });
   console.log(`\nเสร็จ: ${baseUrl}/${manifestKey}`);
 }

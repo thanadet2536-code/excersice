@@ -2,7 +2,11 @@
   "expo": {
     "android": {
       "package": "com.thanadet.posturecoach",
-      "versionCode": 2,
+      "versionCode": 3,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#123B2F"
+      },
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",
         "android.permission.POST_NOTIFICATIONS"
@@ -12,16 +16,18 @@
       "bundleIdentifier": "com.thanadet.posturecoach",
       "supportsTablet": true
     },
+    "icon": "./assets/icon.png",
     "name": "PostureCoach",
     "orientation": "portrait",
     "scheme": "posturecoach",
     "slug": "posturecoach",
     "splash": {
       "backgroundColor": "#123B2F",
+      "image": "./assets/splash-icon.png",
       "resizeMode": "contain"
     },
     "userInterfaceStyle": "automatic",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "web": {
       "bundler": "metro"
     },

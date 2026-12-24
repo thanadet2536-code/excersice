@@ -1,0 +1,153 @@
+name: Build & Release Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes (Thai) for latest.json and GitHub Release"
+        required: false
+        type: string
+        default: "ปรับปุ่มควบคุม Live Player ติดขอบล่าง รองรับปุ่ม Back Android จับเวลาแม่นยำขึ้น เพิ่มกู้คืนข้อมูล JSON ลบประวัติ แจ้งเตือนเดินล็อกจอและเตือนประจำวัน คู่มือฝึกฉบับเต็ม โหมดฝึกด่วน โหมดมืด ฟอนต์ Noto Sans Thai และไอคอนใหม่"
+      upload_r2:
+        description: "Upload APK + latest.json to Cloudflare R2 (requires CLOUDFLARE_API_TOKEN secret)"
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure CMake 3.30.5 is installed
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ] && [ ! -d "${ANDROID_HOME}/cmake/3.30.5" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "cmake;3.30.5"
+          fi
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle', 'package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run unit tests and TypeScript typecheck
+        run: |
+          npm test
+          npm run typecheck
+
+      - name: Read app version metadata
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          VERSION_CODE=$(node -p "require('./app.json').expo.android.versionCode")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building PostureCoach v$VERSION (versionCode $VERSION_CODE)"
+
+      - name: Decode optional release keystore
+        if: ${{ secrets.POSTURECOACH_UPLOAD_KEYSTORE_B64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.POSTURECOACH_UPLOAD_KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "POSTURECOACH_UPLOAD_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build Android Release APK
+        env:
+          POSTURECOACH_UPLOAD_STORE_PASSWORD: ${{ secrets.POSTURECOACH_UPLOAD_STORE_PASSWORD }}
+          POSTURECOACH_UPLOAD_KEY_ALIAS: ${{ secrets.POSTURECOACH_UPLOAD_KEY_ALIAS }}
+          POSTURECOACH_UPLOAD_KEY_PASSWORD: ${{ secrets.POSTURECOACH_UPLOAD_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+
+      - name: Prepare APK and latest.json manifest
+        env:
+          RELEASE_NOTES: ${{ inputs.notes || 'ปรับปรุงความสะดวก โหมดมืด ฟอนต์ไทย แจ้งเตือนเดินล็อกจอ กู้คืนสำรอง JSON คู่มือละเอียด และไอคอนใหม่' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          UPLOAD_R2: ${{ inputs.upload_r2 }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+          APK_NAME="PostureCoach-v${VER}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "./${APK_NAME}"
+          ls -lh "./${APK_NAME}"
+
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ "$UPLOAD_R2" != "false" ]; then
+            node scripts/release-r2.mjs \
+              --apk "./${APK_NAME}" \
+              --version "$VER" \
+              --version-code "$CODE" \
+              --notes "$RELEASE_NOTES" \
+              --upload
+          else
+            node scripts/release-r2.mjs \
+              --apk "./${APK_NAME}" \
+              --version "$VER" \
+              --version-code "$CODE" \
+              --notes "$RELEASE_NOTES"
+            echo "Skipped R2 upload (CLOUDFLARE_API_TOKEN secret not configured)."
+          fi
+
+      - name: Upload APK & manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PostureCoach-v${{ steps.meta.outputs.version }}-apk
+          path: |
+            PostureCoach-v${{ steps.meta.outputs.version }}.apk
+            dist-release/latest.json
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.notes || 'ปรับปรุงความสะดวก โหมดมืด ฟอนต์ไทย แจ้งเตือนเดินล็อกจอ กู้คืนสำรอง JSON คู่มือละเอียด และไอคอนใหม่' }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          TAG="v${VER}"
+          APK_NAME="PostureCoach-v${VER}.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "./${APK_NAME}" "dist-release/latest.json" --clobber
+          else
+            gh release create "$TAG" "./${APK_NAME}" "dist-release/latest.json" \
+              --target "$GITHUB_SHA" \
+              --title "PostureCoach ${TAG}" \
+              --notes "$RELEASE_NOTES"
+          fi
