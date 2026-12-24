@@ -10,8 +10,9 @@ import {
   configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
 } from "./src/audio/coachAudio";
 import type { ThaiVoiceInfo } from "./src/audio/coachAudio";
-import { CATEGORIES, DISCLAIMER, EXERCISES, WALK, WEEK_PLAN, exerciseById } from "./src/data";
+import { CATEGORIES, DISCLAIMER, EXERCISES, QUICK_ROUTINES, WALK, WEEK_PLAN, exerciseById } from "./src/data";
 import type { BlockId, Category, Exercise } from "./src/data";
+import { syncDailyAndPostureReminders } from "./src/notifications/reminderService";
 import {
   buildDetailFullNarration, buildExportJson, buildSession, buildVoiceSampleSpeech,
   clampWalkTargetMin, coachPersonaConfig, dayActivityStatus, dayPlanGroups, defaultProfile,
@@ -491,22 +492,52 @@ function MainApp() {
             })}
 
             {!plan.walk && (
-              <View style={s.walkCompactCard}>
+              <View style={[s.walkCompactCard, doneWalkSelectedDay && { borderColor: C.green, backgroundColor: C.greenBg }]}>
                 <View style={s.walkIconBox}>
-                  <Ionicons name="walk-outline" size={24} color={C.blue} />
+                  <Ionicons name="walk-outline" size={24} color={doneWalkSelectedDay ? C.green : C.blue} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={s.walkCompactTitle}>อยากเดินเสริมวันนี้ไหม?</Text>
+                  <Text style={s.walkCompactTitle}>
+                    {doneWalkSelectedDay ? "เดิน Zone 2 วันนี้เรียบร้อยแล้ว" : "อยากเดินเสริมวันนี้ไหม?"}
+                  </Text>
                   <Text style={s.muted}>เดินเร็ว Zone 2 · เป้า {profile.walkTargetMin} นาที</Text>
                 </View>
                 <Pressable
                   onPress={() => setScreen({ name: "walk" })}
                   style={({ pressed }) => [s.walkCompactBtn, pressed && { opacity: 0.8 }]}
                 >
-                  <Text style={s.walkCompactBtnText}>เริ่มเดิน</Text>
+                  <Text style={s.walkCompactBtnText}>{doneWalkSelectedDay ? "เดินเพิ่ม" : "เริ่มเดิน"}</Text>
                 </Pressable>
               </View>
             )}
+
+            <View style={[s.sectionHead, { marginTop: 18 }]}>
+              <Text style={s.sectionTitle}>ฝึกด่วนเฉพาะจุด</Text>
+              <Text style={s.sectionCount}>ทำระหว่างวันได้</Text>
+            </View>
+            <View style={{ gap: 8 }}>
+              {QUICK_ROUTINES.map((r) => {
+                const est = buildSession({ exerciseIds: r.exerciseIds, profile, week, quick: r.quick }).estSec;
+                return (
+                  <View key={r.id} style={s.routineCard}>
+                    <View style={s.routineIcon}>
+                      <Ionicons name="flash-outline" size={22} color={C.teal} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.routineTitle}>{r.title}</Text>
+                      <Text style={s.routineSub}>{r.subtitle} · {formatDuration(est)}</Text>
+                    </View>
+                    <Pressable
+                      onPress={() => setScreen({ name: "player", ids: r.exerciseIds, quick: r.quick })}
+                      style={({ pressed }) => [s.routineBtn, pressed && { opacity: 0.85 }]}
+                    >
+                      <Ionicons name="play" size={16} color={C.onDark} />
+                      <Text style={s.routineBtnText}>เริ่ม</Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
           </>
         )}
 
@@ -968,6 +999,7 @@ function Detail({
 }) {
   const insets = useSafeAreaInsets();
   const [speakingMode, setSpeakingMode] = useState<"none" | "cue" | "full">("none");
+  const [showFullGuide, setShowFullGuide] = useState(false);
   const ex = exerciseById(id);
   const accent = catAccent(ex.category);
   const tempoSummary = formatTempoSummary(ex.tempo);
@@ -1129,6 +1161,26 @@ function Detail({
           </View>
           <Text style={[s.body, { color: C.red }]}>{ex.red_flag}</Text>
         </View>
+
+        {ex.details ? (
+          <View style={s.card}>
+            <Pressable
+              onPress={() => setShowFullGuide((v) => !v)}
+              style={s.guideToggleRow}
+            >
+              <View style={s.cueBoxHead}>
+                <Ionicons name="book-outline" size={20} color={C.deep} />
+                <Text style={[s.cueBoxTitle, { color: C.deep }]}>อ่านคำอธิบายและเทคนิคฉบับเต็ม</Text>
+              </View>
+              <Ionicons name={showFullGuide ? "chevron-up" : "chevron-down"} size={20} color={C.deep} />
+            </Pressable>
+            {showFullGuide && (
+              <Text style={[s.body, { marginTop: 12, color: C.inkSoft }]}>
+                {resolveText(ex.details, profile)}
+              </Text>
+            )}
+          </View>
+        ) : null}
       </ScrollView>
 
       <View style={[s.stickyBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
@@ -1189,6 +1241,22 @@ function Settings({
   const set = (patch: Partial<Profile>) => setProfile((p) => ({ ...p, ...patch }));
   const setSetting = (patch: Partial<Profile["settings"]>) =>
     setProfile((p) => ({ ...p, settings: { ...p.settings, ...patch } }));
+
+  const updateReminderSetting = async (patch: Partial<Profile["settings"]>) => {
+    const nextProfile: Profile = { ...profile, settings: { ...profile.settings, ...patch } };
+    setProfile(nextProfile);
+    const res = await syncDailyAndPostureReminders(nextProfile);
+    if (!res.granted && (nextProfile.settings.trainingReminderEnabled || nextProfile.settings.postureReminderEnabled)) {
+      Alert.alert(
+        "ยังไม่ได้อนุญาตการแจ้งเตือน",
+        "กรุณาเปิดสิทธิ์การแจ้งเตือนให้แอป PostureCoach ที่ตั้งค่าของเครื่อง เพื่อให้แจ้งเตือนทำงานตรงเวลาครับ",
+      );
+      setProfile((p) => ({
+        ...p,
+        settings: { ...p.settings, trainingReminderEnabled: false, postureReminderEnabled: false },
+      }));
+    }
+  };
 
   const ToggleRow = ({
     label,
@@ -1519,6 +1587,45 @@ function Settings({
       </View>
 
       <View style={s.card}>
+        <Text style={s.cardTitle}>การแจ้งเตือนฝึกและเช็กท่าทาง</Text>
+        <ToggleRow
+          label="เตือนฝึกประจำวัน (จ.–ส.)"
+          sub={`แจ้งเตือนแผนฝึกของแต่ละวันเวลา ${profile.settings.trainingReminderTime ?? "18:00"} น.`}
+          value={Boolean(profile.settings.trainingReminderEnabled)}
+          onChange={(v) => { void updateReminderSetting({ trainingReminderEnabled: v }); }}
+        />
+        {Boolean(profile.settings.trainingReminderEnabled) && (
+          <>
+            <Text style={s.settingLabel}>เวลาแจ้งเตือนประจำวัน</Text>
+            <View style={s.grid3}>
+              {["06:30", "07:30", "17:00", "18:00", "19:30", "20:30"].map((t) => {
+                const active = (profile.settings.trainingReminderTime ?? "18:00") === t;
+                return (
+                  <Pressable
+                    key={t}
+                    onPress={() => { void updateReminderSetting({ trainingReminderTime: t }); }}
+                    style={[s.gridOption3, active && s.gridOptionActive]}
+                  >
+                    <Text style={[s.gridOptionText, active && { color: C.onDark }]}>{t} น.</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        )}
+        <ToggleRow
+          label="เตือนเช็กท่า “ล็อกความสูง” ระหว่างวัน"
+          sub="เตือนสั้น ๆ เวลา 10:00 · 13:00 · 16:00 น. (ยืดกระหม่อม เก็บคาง กดไหล่)"
+          value={Boolean(profile.settings.postureReminderEnabled)}
+          onChange={(v) => { void updateReminderSetting({ postureReminderEnabled: v }); }}
+          last
+        />
+        <Text style={[s.muted, { marginTop: 8, fontSize: 13 }]}>
+          หมายเหตุ: ระหว่างเดินเร็ว Zone 2 แอปจะตั้งแจ้งเตือนทุก 5 นาทีและตอนครบเวลาให้โดยอัตโนมัติ เพื่อให้ล็อกจอใส่กระเป๋าได้ครับ
+        </Text>
+      </View>
+
+      <View style={s.card}>
         <Text style={s.cardTitle}>แอปและการอัปเดต</Text>
         <View style={s.infoRow}>
           <Text style={s.muted}>เวอร์ชันที่ติดตั้ง</Text>
@@ -1735,6 +1842,24 @@ const s = StyleSheet.create({
     alignItems: "center", justifyContent: "center",
   },
   walkCompactBtnText: { color: C.blue, fontSize: 14, fontWeight: "800" },
+  routineCard: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    backgroundColor: C.card, borderRadius: 20, borderWidth: 1, borderColor: C.line, padding: 14,
+  },
+  routineIcon: {
+    width: 44, height: 44, borderRadius: 14, backgroundColor: C.mint,
+    alignItems: "center", justifyContent: "center",
+  },
+  routineTitle: { fontSize: 15.5, fontWeight: "800", color: C.ink },
+  routineSub: { fontSize: 13, color: C.muted, marginTop: 2 },
+  routineBtn: {
+    flexDirection: "row", alignItems: "center", gap: 4,
+    backgroundColor: C.deep, borderRadius: 13, minHeight: 44, paddingHorizontal: 13,
+  },
+  routineBtnText: { color: C.onDark, fontSize: 13.5, fontWeight: "800" },
+  guideToggleRow: {
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 40,
+  },
   waistCard: {
     flexDirection: "row", alignItems: "center", gap: 12,
     backgroundColor: C.amberBg, borderRadius: 20, borderWidth: 1, borderColor: C.amber,

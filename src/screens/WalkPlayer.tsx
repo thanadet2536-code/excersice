@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   configureCoachAudioMode, getThaiVoices, playCueSound, speakCoach, stopCoachSpeech,
 } from "../audio/coachAudio";
+import { cancelWalkNotifications, scheduleWalkNotifications } from "../notifications/reminderService";
 import { ExerciseFigure } from "../components/ExerciseFigure";
 import { RingTimer } from "../components/RingTimer";
 import { WALK_ID } from "../figure/poses";
@@ -50,6 +51,7 @@ export function WalkPlayer({
   const [now, setNow] = useState(Date.now());
   const [feeling, setFeeling] = useState<SessionLog["feeling"]>("ok");
   const [note, setNote] = useState("");
+  const [lockAlertsOn, setLockAlertsOn] = useState(false);
 
   const startedAt = useRef(Date.now());
   const walkStart = useRef(0);
@@ -77,7 +79,10 @@ export function WalkPlayer({
   useEffect(() => {
     configureCoachAudioMode(profile.settings.playInSilentMode !== false);
     getThaiVoices().catch(() => {});
-    return () => { stopCoachSpeech(); };
+    return () => {
+      stopCoachSpeech();
+      void cancelWalkNotifications();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -153,6 +158,7 @@ export function WalkPlayer({
     }
     if (elapsedSec >= targetSec) {
       if (!pausedAt.current) pausedAt.current = Date.now();
+      void cancelWalkNotifications();
       setPhase("rating");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -196,18 +202,27 @@ export function WalkPlayer({
       buildWalkMilestoneSpeech("start", { targetMin: profile.walkTargetMin, cue, profile }),
       true,
     );
+    scheduleWalkNotifications(targetSec, 0, WALK.cues)
+      .then((ok) => setLockAlertsOn(ok))
+      .catch(() => setLockAlertsOn(false));
   };
 
   const togglePause = () => {
     if (paused) {
-      if (pausedAt.current) pausedMs.current += Date.now() - pausedAt.current;
+      const ts = Date.now();
+      if (pausedAt.current) pausedMs.current += ts - pausedAt.current;
       pausedAt.current = null;
       setPaused(false);
-      setNow(Date.now());
+      setNow(ts);
+      const currentElapsed = Math.max(0, (ts - walkStart.current - pausedMs.current) / 1000);
+      scheduleWalkNotifications(targetSec, currentElapsed, WALK.cues)
+        .then((ok) => setLockAlertsOn(ok))
+        .catch(() => setLockAlertsOn(false));
     } else {
       pausedAt.current = Date.now();
       setPaused(true);
       stopCoachSpeech();
+      void cancelWalkNotifications();
     }
   };
 
@@ -377,6 +392,14 @@ export function WalkPlayer({
                 พูดเป็นประโยคสั้นได้ แต่ร้องเพลงไม่ไหว
               </Text>
             </View>
+            {lockAlertsOn && !paused && (
+              <View style={[styles.lockAlertPill, { backgroundColor: colors.blueBg }]}>
+                <Ionicons name="notifications-outline" size={14} color={colors.blue} />
+                <Text style={[styles.lockAlertText, { color: colors.blue }]}>
+                  ล็อกจอใส่กระเป๋าได้ · แจ้งเตือนทุก 5 นาทีและตอนครบเวลา
+                </Text>
+              </View>
+            )}
 
             <View style={{ marginBottom: 12 }}>
               <ExerciseFigure exerciseId={WALK_ID} colors={colors} height={176} paused={paused} />
@@ -447,6 +470,7 @@ export function WalkPlayer({
                 onPress={() => {
                   if (!paused) pausedAt.current = Date.now();
                   stopCoachSpeech();
+                  void cancelWalkNotifications();
                   setPhase("rating");
                 }}
                 style={({ pressed }) => [
@@ -604,9 +628,14 @@ const styles = StyleSheet.create({
   checkText: { flex: 1, fontSize: 16, lineHeight: 23, fontWeight: "600" },
   pacePill: {
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
-    alignSelf: "center", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, marginBottom: 14,
+    alignSelf: "center", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, marginBottom: 8,
   },
   pacePillText: { fontSize: 14, fontWeight: "700" },
+  lockAlertPill: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5,
+    alignSelf: "center", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, marginBottom: 10,
+  },
+  lockAlertText: { fontSize: 12.5, fontWeight: "700" },
   ringSection: { alignItems: "center", marginVertical: 10 },
   statRow: { flexDirection: "row", gap: 10, marginTop: 12, marginBottom: 14 },
   statPill: {
