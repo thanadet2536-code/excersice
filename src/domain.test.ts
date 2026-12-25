@@ -2,18 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EXERCISES, QUICK_ROUTINES, exerciseById } from "./data.ts";
 import {
-  bodyLogDelta, buildCountdownSpeech, buildDetailFullNarration, buildExportJson,
+  SEED_RUN_LOG, bodyLogDelta, buildCountdownSpeech, buildDetailFullNarration, buildExportJson,
   buildFinishWorkoutSpeech, buildHoldMilestoneSpeech, buildPrepSpeech, buildRestSpeech,
   buildSession, buildSwitchSpeech, buildVoiceSampleSpeech, buildWalkLockSpeech,
   buildWalkMilestoneSpeech, buildWalkNotificationPlan, buildWorkStartSpeech,
   clampWalkTargetMin, coachPersonaConfig, dayActivityStatus, dayPlanGroups,
-  defaultProfile, equipmentLabels, exerciseProgressInSession, formatRepsTarget,
-  formatTempoSummary, formatThaiShortDate, guidedPosition, nextStepPreview,
-  nextWalkTarget, parseImportJson, parseTimeHHMM, pickBestThaiVoice, planExerciseIds,
-  programWeek, pullExerciseIds, resolveText, setLevelWithWalkSync,
-  shouldPromptMondayWaist, streakDays, toSpeech, validateBodyInput, weekStripStatus,
+  defaultProfile, equipmentLabels, exerciseProgressInSession, formatPace, formatRepsTarget,
+  formatRunDuration, formatSplitsInput, formatTempoSummary, formatThaiShortDate, guidedPosition,
+  isValidDateKey, nextStepPreview, nextWalkTarget, parseDurationInput, parseImportJson,
+  parsePaceInput, parseSplitsInput, parseTimeHHMM, pickBestThaiVoice, planExerciseIds,
+  programWeek, pullExerciseIds, resolveText, runConsistencyWarnings, runPaceSecPerKm,
+  runSummary, sanitizeRunLogs, setLevelWithWalkSync, shouldPromptMondayWaist, streakDays,
+  toSpeech, validateBodyInput, weekStripStatus, weeklyRunDistance,
 } from "./domain.ts";
-import type { SessionLog } from "./domain.ts";
+import type { RunLog, SessionLog } from "./domain.ts";
 
 const makeLog = (overrides: Partial<SessionLog>): SessionLog => ({
   id: overrides.id ?? "1",
@@ -364,4 +366,146 @@ test("buildWalkNotificationPlan schedules cues, halfway, 1-min left, and done", 
 
   assert.deepEqual(parseTimeHHMM("18:30"), { hour: 18, minute: 30 });
   assert.equal(parseTimeHHMM("25:00"), null);
+});
+
+const makeRun = (overrides: Partial<RunLog>): RunLog => ({
+  id: overrides.id ?? "run-1",
+  date: overrides.date ?? "2026-12-25",
+  distanceKm: overrides.distanceKm ?? 3.46,
+  durationSec: overrides.durationSec ?? 2347,
+  ...overrides,
+});
+
+test("run pace/duration formatting and input parsing", () => {
+  assert.equal(formatPace(runPaceSecPerKm(3.46, 2347)), "11'18\"");
+  assert.equal(formatPace(null), "—");
+  assert.equal(runPaceSecPerKm(0, 100), null);
+  assert.equal(formatRunDuration(2347), "39:07");
+  assert.equal(formatRunDuration(3723), "1:02:03");
+  assert.equal(formatRunDuration(65), "1:05");
+  assert.equal(parseDurationInput("39:07"), 2347);
+  assert.equal(parseDurationInput("1:02:03"), 3723);
+  assert.equal(parseDurationInput("75:00"), 4500);
+  assert.equal(parseDurationInput("39:60"), null);
+  assert.equal(parseDurationInput("abc"), null);
+  assert.equal(parseDurationInput(""), null);
+  assert.equal(parsePaceInput("11:18"), 678);
+  assert.equal(parsePaceInput("11'18\""), 678);
+  assert.equal(parsePaceInput("8:52"), 532);
+  assert.equal(parsePaceInput("11:75"), null);
+  assert.equal(isValidDateKey("2026-12-25"), true);
+  assert.equal(isValidDateKey("2026-02-30"), false);
+  assert.equal(isValidDateKey("25/12/2026"), false);
+});
+
+test("parseSplitsInput handles bare 1km splits and distance@pace", () => {
+  assert.deepEqual(parseSplitsInput("13:32, 8:52, 10:35, 0.46@13:18"), SEED_RUN_LOG.splits);
+  assert.deepEqual(parseSplitsInput(""), []);
+  assert.equal(parseSplitsInput("13:32, fast"), null);
+  assert.equal(parseSplitsInput("0@13:18"), null);
+  assert.equal(formatSplitsInput(SEED_RUN_LOG.splits), "13:32, 8:52, 10:35, 0.46@13:18");
+  assert.deepEqual(parseSplitsInput(formatSplitsInput(SEED_RUN_LOG.splits)), SEED_RUN_LOG.splits);
+});
+
+test("seed Mi Fitness run triggers cadence warning but not stride/split warnings", () => {
+  const warnings = runConsistencyWarnings(SEED_RUN_LOG);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /จังหวะก้าวเฉลี่ย 88 SPM/);
+  assert.match(warnings[0], /130 SPM/);
+  // A self-consistent run warns about nothing.
+  assert.deepEqual(runConsistencyWarnings(makeRun({
+    steps: 5096, cadenceAvgSpm: 130, cadenceMaxSpm: 150,
+    strideAvgCm: 68, strideMaxCm: 80, splits: SEED_RUN_LOG.splits,
+  })), []);
+  // Split distance/time mismatches warn.
+  const splitWarnings = runConsistencyWarnings(makeRun({
+    splits: [{ distanceKm: 1, paceSecPerKm: 600 }],
+  }));
+  assert.equal(splitWarnings.length, 2);
+  // Max below average warns.
+  assert.ok(runConsistencyWarnings(makeRun({ cadenceAvgSpm: 150, cadenceMaxSpm: 120 })).length >= 1);
+});
+
+test("runSummary aggregates week (Mon-Sun), month, total, and bests", () => {
+  const now = new Date("2026-12-25T18:00:00"); // Friday; week = Mon 21 - Sun 27 Dec
+  const runs: RunLog[] = [
+    makeRun({ id: "a", date: "2026-12-25", distanceKm: 3.46, durationSec: 2347 }),
+    makeRun({ id: "b", date: "2026-12-21", distanceKm: 5, durationSec: 1800 }), // Monday, pace 6:00
+    makeRun({ id: "c", date: "2026-12-20", distanceKm: 10, durationSec: 3600 }), // Sunday before, longest
+    makeRun({ id: "d", date: "2026-11-30", distanceKm: 2, durationSec: 600 }), // last month
+    makeRun({ id: "e", date: "2026-12-24", distanceKm: 0.5, durationSec: 120 }), // <1km, excluded from best pace
+  ];
+  const s = runSummary(runs, now);
+  assert.equal(s.week.count, 3);
+  assert.equal(s.week.distanceKm, 8.96);
+  assert.equal(s.month.count, 4);
+  assert.equal(s.total.count, 5);
+  assert.equal(s.total.distanceKm, 20.96);
+  // Weighted average pace = total duration / total distance.
+  assert.equal(Math.round(s.total.avgPaceSecPerKm ?? 0), Math.round((2347 + 1800 + 3600 + 600 + 120) / 20.96));
+  assert.equal(s.bestLongest?.id, "c");
+  assert.equal(s.bestPace?.run.id, "d"); // 5:00/km beats 6:00/km; 0.5km run excluded
+  assert.equal(formatPace(s.bestPace?.paceSecPerKm), "5'00\"");
+  const empty = runSummary([], now);
+  assert.equal(empty.total.count, 0);
+  assert.equal(empty.total.avgPaceSecPerKm, null);
+  assert.equal(empty.bestLongest, null);
+});
+
+test("weeklyRunDistance returns last 8 weeks oldest first", () => {
+  const now = new Date("2026-12-25T18:00:00");
+  const weeks = weeklyRunDistance([
+    makeRun({ id: "a", date: "2026-12-25", distanceKm: 3.46 }),
+    makeRun({ id: "b", date: "2026-12-22", distanceKm: 5 }),
+    makeRun({ id: "c", date: "2026-12-14", distanceKm: 4 }), // Monday of previous week
+  ], now);
+  assert.equal(weeks.length, 8);
+  assert.equal(weeks[7].weekStartKey, "2026-12-21");
+  assert.equal(weeks[7].distanceKm, 8.46);
+  assert.equal(weeks[7].count, 2);
+  assert.equal(weeks[6].weekStartKey, "2026-12-14");
+  assert.equal(weeks[6].distanceKm, 4);
+  assert.equal(weeks[0].distanceKm, 0);
+});
+
+test("sanitizeRunLogs dedupes, drops invalid, sorts newest first", () => {
+  const clean = sanitizeRunLogs([
+    { id: "x", date: "2026-12-20", distanceKm: 5, durationSec: 1800, steps: 6000.4, source: " Mi Fitness " },
+    { id: "x", date: "2026-12-21", distanceKm: 9, durationSec: 3000 }, // duplicate id dropped
+    { id: "bad-date", date: "2026-13-01", distanceKm: 5, durationSec: 1800 },
+    { id: "bad-dist", date: "2026-12-22", distanceKm: -1, durationSec: 1800 },
+    { id: "y", date: "2026-12-25", startedAt: "2026-12-25T17:13:00", distanceKm: 3.46, durationSec: 2347,
+      splits: [{ distanceKm: 1, paceSecPerKm: 812 }, { distanceKm: 0, paceSecPerKm: 500 }] },
+    "not-an-object",
+  ]);
+  assert.deepEqual(clean.map((r) => r.id), ["y", "x"]);
+  assert.equal(clean[1].steps, 6000);
+  assert.equal(clean[1].source, "Mi Fitness");
+  assert.equal(clean[0].splits?.length, 1);
+  assert.deepEqual(sanitizeRunLogs(undefined), []);
+  assert.deepEqual(sanitizeRunLogs("nope"), []);
+});
+
+test("export/import round-trips runLogs; old backup without runLogs still imports", () => {
+  const p = defaultProfile(new Date("2026-12-25T00:00:00"));
+  const exported = buildExportJson(p, [], [], [SEED_RUN_LOG]);
+  const res = parseImportJson(exported);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.runLogs.length, 1);
+    assert.deepEqual(res.runLogs[0], SEED_RUN_LOG);
+    assert.match(res.summaryTh, /ผลการวิ่ง 1 ครั้ง/);
+  }
+  // v0.3.0 backup shape: no runLogs field at all.
+  const oldBackup = JSON.stringify({
+    app: "PostureCoach", version: 1, profile: p,
+    logs: [makeLog({ id: "log-1" })], bodyLogs: [{ date: "2026-12-21", waistCm: 84.2 }],
+  });
+  const old = parseImportJson(oldBackup);
+  assert.equal(old.ok, true);
+  if (old.ok) {
+    assert.deepEqual(old.runLogs, []);
+    assert.equal(old.logs.length, 1);
+    assert.match(old.summaryTh, /ผลการวิ่ง 0 ครั้ง/);
+  }
 });

@@ -30,6 +30,47 @@ export interface SessionLog {
   walkMinutes?: number; feeling?: "easy" | "ok" | "too_hard"; note?: string;
 }
 export interface BodyLog { date: string; waistCm?: number; weightKg?: number }
+export interface RunSplit {
+  distanceKm: number;
+  paceSecPerKm: number;
+}
+export interface RunLog {
+  id: string;
+  date: string; // YYYY-MM-DD (local)
+  startedAt?: string; // ISO-ish local datetime, e.g. 2026-12-25T17:13:00
+  distanceKm: number;
+  durationSec: number;
+  caloriesKcal?: number;
+  steps?: number;
+  splits?: RunSplit[];
+  cadenceAvgSpm?: number;
+  cadenceMaxSpm?: number;
+  strideAvgCm?: number;
+  strideMaxCm?: number;
+  source?: string;
+  note?: string;
+}
+/** First real run the owner asked to import (Mi Fitness, 25 Dec 2026 17:13). */
+export const SEED_RUN_LOG: RunLog = {
+  id: "run-2026-12-25-mi-fitness",
+  date: "2026-12-25",
+  startedAt: "2026-12-25T17:13:00",
+  distanceKm: 3.46,
+  durationSec: 2347,
+  caloriesKcal: 171,
+  steps: 5096,
+  splits: [
+    { distanceKm: 1, paceSecPerKm: 13 * 60 + 32 },
+    { distanceKm: 1, paceSecPerKm: 8 * 60 + 52 },
+    { distanceKm: 1, paceSecPerKm: 10 * 60 + 35 },
+    { distanceKm: 0.46, paceSecPerKm: 13 * 60 + 18 },
+  ],
+  cadenceAvgSpm: 88,
+  cadenceMaxSpm: 108,
+  strideAvgCm: 67,
+  strideMaxCm: 80,
+  source: "Mi Fitness",
+};
 export type SessionStep =
   | { type: "prep"; exId: string; sec: number; blockTitle?: string }
   | { type: "hold"; exId: string; set: number; totalSets: number; side?: 0 | 1; sec: number }
@@ -666,8 +707,274 @@ export function buildWalkNotificationPlan(
 
   return items.sort((a, b) => a.secondsFromNow - b.secondsFromNow);
 }
+// ---------- Run log (ผลการวิ่ง) ----------
+export function isValidDateKey(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+}
+export function runPaceSecPerKm(distanceKm: number, durationSec: number): number | null {
+  if (!Number.isFinite(distanceKm) || !Number.isFinite(durationSec)) return null;
+  if (distanceKm <= 0 || durationSec <= 0) return null;
+  return durationSec / distanceKm;
+}
+/** 678.3 -> 11'18" */
+export function formatPace(paceSecPerKm: number | null | undefined): string {
+  if (paceSecPerKm === null || paceSecPerKm === undefined || !Number.isFinite(paceSecPerKm) || paceSecPerKm <= 0) {
+    return "—";
+  }
+  const total = Math.round(paceSecPerKm);
+  return `${Math.floor(total / 60)}'${String(total % 60).padStart(2, "0")}"`;
+}
+/** 2347 -> 39:07 ; 3723 -> 1:02:03 */
+export function formatRunDuration(durationSec: number): string {
+  const s = Math.max(0, Math.round(durationSec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+/** Accepts mm:ss (minutes may exceed 59) and h:mm:ss. Returns seconds or null. */
+export function parseDurationInput(raw: string): number | null {
+  const text = raw.trim();
+  const two = /^(\d{1,4}):([0-5]\d)$/.exec(text);
+  if (two) {
+    const total = Number(two[1]) * 60 + Number(two[2]);
+    return total > 0 ? total : null;
+  }
+  const three = /^(\d{1,3}):([0-5]\d):([0-5]\d)$/.exec(text);
+  if (three) {
+    const total = Number(three[1]) * 3600 + Number(three[2]) * 60 + Number(three[3]);
+    return total > 0 ? total : null;
+  }
+  return null;
+}
+/** Accepts 11:18, 11'18", 11'18 (minutes:seconds per km). Returns sec/km or null. */
+export function parsePaceInput(raw: string): number | null {
+  const text = raw.trim().replace(/["”]$/, "");
+  const m = /^(\d{1,3})[:']([0-5]\d)$/.exec(text);
+  if (!m) return null;
+  const total = Number(m[1]) * 60 + Number(m[2]);
+  return total > 0 ? total : null;
+}
+/**
+ * Parses splits text like "13:32, 8:52, 10:35, 0.46@13:18".
+ * A bare pace means a 1 km split; "distance@pace" sets the split distance.
+ * Empty text -> []. Any invalid token -> null.
+ */
+export function parseSplitsInput(raw: string): RunSplit[] | null {
+  const text = raw.trim();
+  if (!text) return [];
+  const tokens = text.split(/[,;\n]+/).map((t) => t.trim()).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const splits: RunSplit[] = [];
+  for (const token of tokens) {
+    const at = token.split("@");
+    if (at.length > 2) return null;
+    let distanceKm = 1;
+    let paceText = token;
+    if (at.length === 2) {
+      distanceKm = Number(at[0].trim().replace(",", "."));
+      paceText = at[1].trim();
+      if (!Number.isFinite(distanceKm) || distanceKm <= 0 || distanceKm > 100) return null;
+    }
+    const pace = parsePaceInput(paceText);
+    if (pace === null) return null;
+    splits.push({ distanceKm: Math.round(distanceKm * 1000) / 1000, paceSecPerKm: pace });
+  }
+  return splits;
+}
+export function formatSplitsInput(splits: RunSplit[] | undefined): string {
+  if (!splits || splits.length === 0) return "";
+  return splits
+    .map((sp) => {
+      const pace = `${Math.floor(sp.paceSecPerKm / 60)}:${String(Math.round(sp.paceSecPerKm % 60)).padStart(2, "0")}`;
+      return sp.distanceKm === 1 ? pace : `${sp.distanceKm}@${pace}`;
+    })
+    .join(", ");
+}
+const fmtNum = (n: number, digits = 0): string =>
+  n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+/**
+ * Cross-checks a run's numbers against each other. Returns Thai warnings
+ * (empty when consistent). Warnings never block saving — source apps such as
+ * Mi Fitness sometimes report cadence for running segments only.
+ */
+export function runConsistencyWarnings(
+  run: Pick<RunLog, "distanceKm" | "durationSec" | "steps" | "splits" | "cadenceAvgSpm" | "cadenceMaxSpm" | "strideAvgCm" | "strideMaxCm">,
+): string[] {
+  const warnings: string[] = [];
+  const { distanceKm, durationSec, steps } = run;
+  if (run.cadenceAvgSpm && steps && durationSec > 0) {
+    const implied = steps / (durationSec / 60);
+    if (implied > 0 && Math.abs(run.cadenceAvgSpm - implied) / implied > 0.1) {
+      warnings.push(
+        `จังหวะก้าวเฉลี่ย ${fmtNum(run.cadenceAvgSpm)} SPM ไม่ตรงกับจำนวนก้าว ${fmtNum(steps)} ก้าวใน ${formatRunDuration(durationSec)} นาที (คิดได้ราว ${fmtNum(Math.round(implied))} SPM) — อาจเป็นค่าจากแอปต้นทางที่วัดเฉพาะช่วงวิ่ง`,
+      );
+    }
+  }
+  if (run.strideAvgCm && steps && distanceKm > 0) {
+    const impliedCm = (distanceKm * 100000) / steps;
+    if (impliedCm > 0 && Math.abs(run.strideAvgCm - impliedCm) / impliedCm > 0.1) {
+      warnings.push(
+        `ช่วงก้าวเฉลี่ย ${fmtNum(run.strideAvgCm)} ซม. ไม่ตรงกับระยะทาง/จำนวนก้าว (คิดได้ราว ${fmtNum(Math.round(impliedCm))} ซม.)`,
+      );
+    }
+  }
+  if (run.cadenceAvgSpm && run.cadenceMaxSpm && run.cadenceMaxSpm < run.cadenceAvgSpm) {
+    warnings.push("จังหวะก้าวสูงสุดน้อยกว่าค่าเฉลี่ย กรุณาตรวจตัวเลขอีกครั้ง");
+  }
+  if (run.strideAvgCm && run.strideMaxCm && run.strideMaxCm < run.strideAvgCm) {
+    warnings.push("ช่วงก้าวสูงสุดน้อยกว่าค่าเฉลี่ย กรุณาตรวจตัวเลขอีกครั้ง");
+  }
+  if (run.splits && run.splits.length > 0) {
+    const splitDist = run.splits.reduce((a, sp) => a + sp.distanceKm, 0);
+    if (distanceKm > 0 && Math.abs(splitDist - distanceKm) > Math.max(0.05, distanceKm * 0.02)) {
+      warnings.push(
+        `ระยะรวมของสปลิต ${fmtNum(splitDist, 2)} กม. ไม่ตรงกับระยะทางรวม ${fmtNum(distanceKm, 2)} กม.`,
+      );
+    }
+    const splitSec = run.splits.reduce((a, sp) => a + sp.distanceKm * sp.paceSecPerKm, 0);
+    if (durationSec > 0 && Math.abs(splitSec - durationSec) > Math.max(10, durationSec * 0.02)) {
+      warnings.push(
+        `เวลารวมของสปลิต ${formatRunDuration(splitSec)} นาที ไม่ตรงกับเวลารวม ${formatRunDuration(durationSec)} นาที`,
+      );
+    }
+  }
+  return warnings;
+}
+export interface RunPeriodSummary {
+  count: number;
+  distanceKm: number;
+  durationSec: number;
+  avgPaceSecPerKm: number | null;
+}
+function summarizeRuns(runs: RunLog[]): RunPeriodSummary {
+  const distanceKm = runs.reduce((a, r) => a + r.distanceKm, 0);
+  const durationSec = runs.reduce((a, r) => a + r.durationSec, 0);
+  return {
+    count: runs.length,
+    distanceKm: Math.round(distanceKm * 100) / 100,
+    durationSec,
+    avgPaceSecPerKm: runPaceSecPerKm(distanceKm, durationSec),
+  };
+}
+function mondayKeyOf(date: Date): string {
+  const offset = (date.getDay() + 6) % 7;
+  return todayKey(new Date(date.getFullYear(), date.getMonth(), date.getDate() - offset));
+}
+export function runSummary(runs: RunLog[], now = new Date()): {
+  week: RunPeriodSummary;
+  month: RunPeriodSummary;
+  total: RunPeriodSummary;
+  bestLongest: RunLog | null;
+  bestPace: { run: RunLog; paceSecPerKm: number } | null;
+} {
+  const weekStart = mondayKeyOf(now);
+  const weekEndDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + 6);
+  const weekEnd = todayKey(weekEndDate);
+  const monthPrefix = todayKey(now).slice(0, 7);
+  const week = summarizeRuns(runs.filter((r) => r.date >= weekStart && r.date <= weekEnd));
+  const month = summarizeRuns(runs.filter((r) => r.date.startsWith(monthPrefix)));
+  const total = summarizeRuns(runs);
+  let bestLongest: RunLog | null = null;
+  let bestPace: { run: RunLog; paceSecPerKm: number } | null = null;
+  for (const run of runs) {
+    if (!bestLongest || run.distanceKm > bestLongest.distanceKm) bestLongest = run;
+    if (run.distanceKm >= 1) {
+      const pace = runPaceSecPerKm(run.distanceKm, run.durationSec);
+      if (pace !== null && (!bestPace || pace < bestPace.paceSecPerKm)) {
+        bestPace = { run, paceSecPerKm: pace };
+      }
+    }
+  }
+  return { week, month, total, bestLongest, bestPace };
+}
+export function weeklyRunDistance(
+  runs: RunLog[],
+  now = new Date(),
+  weeks = 8,
+): { weekStartKey: string; distanceKm: number; count: number }[] {
+  const offset = (now.getDay() + 6) % 7;
+  const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+  const out: { weekStartKey: string; distanceKm: number; count: number }[] = [];
+  for (let i = weeks - 1; i >= 0; i--) {
+    const start = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - i * 7);
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    const startKey = todayKey(start);
+    const endKey = todayKey(end);
+    const inWeek = runs.filter((r) => r.date >= startKey && r.date <= endKey);
+    out.push({
+      weekStartKey: startKey,
+      distanceKm: Math.round(inWeek.reduce((a, r) => a + r.distanceKm, 0) * 100) / 100,
+      count: inWeek.length,
+    });
+  }
+  return out;
+}
+const positiveNum = (v: unknown, max: number): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 && v <= max ? v : undefined;
+/** Sanitizes untrusted run data (storage / import). Dedupes by id, newest first. */
+export function sanitizeRunLogs(raw: unknown): RunLog[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const runs: RunLog[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== "string" || !r.id || seen.has(r.id)) continue;
+    if (typeof r.date !== "string" || !isValidDateKey(r.date)) continue;
+    const distanceKm = positiveNum(r.distanceKm, 1000);
+    const durationSec = positiveNum(r.durationSec, 7 * 24 * 3600);
+    if (distanceKm === undefined || durationSec === undefined) continue;
+    seen.add(r.id);
+    let splits: RunSplit[] | undefined;
+    if (Array.isArray(r.splits)) {
+      const clean = r.splits.flatMap((sp) => {
+        if (!sp || typeof sp !== "object") return [];
+        const s = sp as Record<string, unknown>;
+        const d = positiveNum(s.distanceKm, 100);
+        const p = positiveNum(s.paceSecPerKm, 3600);
+        return d !== undefined && p !== undefined
+          ? [{ distanceKm: Math.round(d * 1000) / 1000, paceSecPerKm: Math.round(p) }]
+          : [];
+      });
+      if (clean.length > 0) splits = clean;
+    }
+    const calories = positiveNum(r.caloriesKcal, 20000);
+    const steps = positiveNum(r.steps, 1000000);
+    const cadAvg = positiveNum(r.cadenceAvgSpm, 400);
+    const cadMax = positiveNum(r.cadenceMaxSpm, 400);
+    const strAvg = positiveNum(r.strideAvgCm, 400);
+    const strMax = positiveNum(r.strideMaxCm, 400);
+    const run: RunLog = {
+      id: r.id,
+      date: r.date,
+      distanceKm: Math.round(distanceKm * 1000) / 1000,
+      durationSec: Math.round(durationSec),
+    };
+    if (typeof r.startedAt === "string" && r.startedAt) run.startedAt = r.startedAt;
+    if (calories !== undefined) run.caloriesKcal = Math.round(calories);
+    if (steps !== undefined) run.steps = Math.round(steps);
+    if (splits) run.splits = splits;
+    if (cadAvg !== undefined) run.cadenceAvgSpm = Math.round(cadAvg);
+    if (cadMax !== undefined) run.cadenceMaxSpm = Math.round(cadMax);
+    if (strAvg !== undefined) run.strideAvgCm = Math.round(strAvg);
+    if (strMax !== undefined) run.strideMaxCm = Math.round(strMax);
+    if (typeof r.source === "string" && r.source.trim()) run.source = r.source.trim().slice(0, 60);
+    if (typeof r.note === "string" && r.note.trim()) run.note = r.note.trim().slice(0, 500);
+    runs.push(run);
+  }
+  runs.sort((a, b) => (b.startedAt ?? b.date).localeCompare(a.startedAt ?? a.date));
+  return runs;
+}
 export function parseImportJson(raw: string):
-  | { ok: true; profile: Profile; logs: SessionLog[]; bodyLogs: BodyLog[]; summaryTh: string }
+  | { ok: true; profile: Profile; logs: SessionLog[]; bodyLogs: BodyLog[]; runLogs: RunLog[]; summaryTh: string }
   | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, error: "กรุณาวางข้อความ JSON สำรองก่อน" };
@@ -684,7 +991,7 @@ export function parseImportJson(raw: string):
   if (obj.app !== undefined && obj.app !== "PostureCoach") {
     return { ok: false, error: "ไฟล์นี้ไม่ใช่ข้อมูลสำรองของแอป PostureCoach" };
   }
-  if (!obj.profile && !Array.isArray(obj.logs) && !Array.isArray(obj.bodyLogs)) {
+  if (!obj.profile && !Array.isArray(obj.logs) && !Array.isArray(obj.bodyLogs) && !Array.isArray(obj.runLogs)) {
     return { ok: false, error: "ไม่พบข้อมูลโปรแกรมหรือประวัติการฝึกใน JSON นี้" };
   }
 
@@ -825,15 +1132,24 @@ export function parseImportJson(raw: string):
   }
   const bodyLogs = [...bodyByDate.values()].sort((a, b) => b.date.localeCompare(a.date));
 
+  // Old backups (v0.3.0 and earlier) have no runLogs field -> empty list.
+  const runLogs = sanitizeRunLogs(obj.runLogs);
+
   return {
     ok: true,
     profile,
     logs,
     bodyLogs,
-    summaryTh: `พบประวัติการฝึก ${logs.length} ครั้ง และบันทึกร่างกาย ${bodyLogs.length} รายการ`,
+    runLogs,
+    summaryTh: `พบประวัติการฝึก ${logs.length} ครั้ง บันทึกร่างกาย ${bodyLogs.length} รายการ และผลการวิ่ง ${runLogs.length} ครั้ง`,
   };
 }
-export function buildExportJson(profile: Profile, logs: SessionLog[], bodyLogs: BodyLog[]): string {
+export function buildExportJson(
+  profile: Profile,
+  logs: SessionLog[],
+  bodyLogs: BodyLog[],
+  runLogs: RunLog[] = [],
+): string {
   return JSON.stringify({
     app: "PostureCoach",
     version: 1,
@@ -841,6 +1157,7 @@ export function buildExportJson(profile: Profile, logs: SessionLog[], bodyLogs: 
     profile,
     logs,
     bodyLogs,
+    runLogs,
   }, null, 2);
 }
 export const formatClock = (sec: number): string => {
