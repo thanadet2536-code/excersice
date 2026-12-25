@@ -5,6 +5,7 @@ import React, {
 import {
   ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View,
 } from "react-native";
+import { withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 import { formatSizeTh } from "../update/updateLogic";
 import type { UpdateManifest } from "../update/updateLogic";
@@ -193,7 +194,7 @@ export const UpdateManager = forwardRef<UpdateManagerHandle, { colors: AppColors
   },
 );
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   backdrop: { flex: 1, justifyContent: "flex-end", padding: 16 },
   sheet: { borderRadius: 24, padding: 20, gap: 14 },
   headRow: { flexDirection: "row", alignItems: "center", gap: 12 },
@@ -221,4 +222,4 @@ const styles = StyleSheet.create({
   primaryText: { fontSize: 17, fontWeight: "800" },
   ghostBtn: { minHeight: 48, alignItems: "center", justifyContent: "center" },
   ghostText: { fontSize: 15.5, fontWeight: "700" },
-});
+}));

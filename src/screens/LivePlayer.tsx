@@ -19,10 +19,11 @@ import type { TempoPhase } from "../data";
 import {
   buildCountdownSpeech, buildFinishWorkoutSpeech, buildHoldMilestoneSpeech,
   buildPrepSpeech, buildRestSpeech, buildSession, buildSwitchSpeech,
-  buildWorkStartSpeech, exerciseProgressInSession, formatClock, formatDuration,
+  buildWorkStartSpeech, computeElapsedSec, exerciseProgressInSession, formatClock, formatDuration,
   formatRepsTarget, formatTempoSummary, nextStepPreview, resolveRange, resolveText, todayKey,
 } from "../domain";
 import type { Profile, SessionLog, SessionStep } from "../domain";
+import { withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 
 function guidedPhaseInfo(elapsedMs: number, tempo: TempoPhase[], reps: number) {
@@ -201,21 +202,27 @@ export function LivePlayer({
     : step.type === "reps"
       ? (guided ? step.reps * tempoTotalSec : Infinity)
       : step.sec + extraMs.current / 1000;
-  const elapsedSec = Math.max(0, ((pausedAt.current ?? now) - stepStart.current - pausedMs.current) / 1000);
+  const elapsedSec = computeElapsedSec({
+    now,
+    startedAt: stepStart.current,
+    pausedAt: pausedAt.current,
+    pausedMs: pausedMs.current,
+  });
   const remainingSec = durationSec === Infinity ? elapsedSec : Math.max(0, durationSec - elapsedSec);
 
-  const resetStepRefs = () => {
-    stepStart.current = Date.now();
+  const resetStepRefs = (preservePause = false) => {
+    const ts = Date.now();
+    stepStart.current = ts;
     pausedMs.current = 0;
     extraMs.current = 0;
-    pausedAt.current = null;
+    pausedAt.current = preservePause && pausedRef.current ? ts : null;
     lastCountdownRef.current = null;
     prepEndFiredRef.current = false;
     halfFiredRef.current = false;
     tenSecFiredRef.current = false;
     restFiveFiredRef.current = false;
     guidedCueKeyRef.current = "";
-    setNow(Date.now());
+    setNow(ts);
   };
 
   const finishSession = (playEndCue: boolean) => {
@@ -943,7 +950,7 @@ export function LivePlayer({
               <Pressable
                 onPress={() => {
                   setGuidedOverride(!guided);
-                  resetStepRefs();
+                  resetStepRefs(true);
                 }}
                 style={({ pressed }) => [
                   styles.utilityBtn,
@@ -1025,7 +1032,7 @@ export function LivePlayer({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   root: { flex: 1 },
   page: { paddingHorizontal: 18, maxWidth: 720, width: "100%", alignSelf: "center" },
   playerPage: { paddingHorizontal: 16, maxWidth: 720, width: "100%", alignSelf: "center" },
@@ -1153,4 +1160,4 @@ const styles = StyleSheet.create({
   sheetBody: { fontSize: 16, lineHeight: 24, fontWeight: "700", textAlign: "center" },
   sheetHint: { fontSize: 13.5, lineHeight: 20, textAlign: "center", marginTop: 8, marginBottom: 16 },
   sheetActions: { width: "100%", gap: 10 },
-});
+}));

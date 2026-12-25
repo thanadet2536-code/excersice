@@ -4,6 +4,7 @@ import { LayoutChangeEvent, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Polyline } from "react-native-svg";
 import { formatThaiShortDate } from "../domain.ts";
 import type { BodyLog, SessionLog } from "../domain.ts";
+import { thaiFont, withThaiFonts } from "../theme.ts";
 import type { AppColors } from "../theme.ts";
 
 export function WalkBarChart({
@@ -176,7 +177,7 @@ export function BodyTrendChart({
       </Svg>
       <View style={styles.trendDates}>
         <Text style={[styles.trendLabel, { color: colors.muted }]}>{formatThaiShortDate(points[0].date)}</Text>
-        <Text style={[styles.trendLabel, { color: lineColor, fontWeight: "700" }]}>
+        <Text style={[styles.trendLabel, { color: lineColor }, thaiFont("700", true)]}>
           ล่าสุด {values[values.length - 1].toFixed(1)} {unit} ({formatThaiShortDate(points[points.length - 1].date)})
         </Text>
       </View>
@@ -184,7 +185,7 @@ export function BodyTrendChart({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   empty: {
     alignItems: "center",
     justifyContent: "center",
@@ -289,4 +290,4 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontVariant: ["tabular-nums"],
   },
-});
+}));

@@ -17,6 +17,7 @@ import {
   buildWalkLockSpeech, buildWalkMilestoneSpeech, formatClock, todayKey,
 } from "../domain";
 import type { Profile, SessionLog } from "../domain";
+import { withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 
 function KeepAwakeGuard() {
@@ -592,7 +593,7 @@ export function WalkPlayer({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   root: { flex: 1 },
   page: { paddingHorizontal: 18, maxWidth: 720, width: "100%", alignSelf: "center" },
   topBar: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 14 },
@@ -682,4 +683,4 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12,
     fontSize: 15.5, minHeight: 82, textAlignVertical: "top",
   },
-});
+}));

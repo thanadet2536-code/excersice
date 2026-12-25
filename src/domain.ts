@@ -722,6 +722,25 @@ export function runPaceSecPerKm(distanceKm: number, durationSec: number): number
   if (distanceKm <= 0 || durationSec <= 0) return null;
   return durationSec / distanceKm;
 }
+/** Relative bar width (18..100%) where faster splits (lower sec/km) produce longer bars. */
+export function splitSpeedPercent(paceSecPerKm: number, fastestPaceSecPerKm: number): number {
+  if (
+    !Number.isFinite(paceSecPerKm) || !Number.isFinite(fastestPaceSecPerKm) ||
+    paceSecPerKm <= 0 || fastestPaceSecPerKm <= 0
+  ) {
+    return 18;
+  }
+  return Math.max(18, Math.min(100, Math.round((fastestPaceSecPerKm / paceSecPerKm) * 100)));
+}
+/** Pure elapsed-seconds calculation for step timers (freezes cleanly when pausedAt !== null). */
+export function computeElapsedSec(opts: {
+  now: number;
+  startedAt: number;
+  pausedAt: number | null;
+  pausedMs: number;
+}): number {
+  return Math.max(0, ((opts.pausedAt ?? opts.now) - opts.startedAt - opts.pausedMs) / 1000);
+}
 /** 678.3 -> 11'18" */
 export function formatPace(paceSecPerKm: number | null | undefined): string {
   if (paceSecPerKm === null || paceSecPerKm === undefined || !Number.isFinite(paceSecPerKm) || paceSecPerKm <= 0) {

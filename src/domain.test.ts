@@ -6,16 +6,17 @@ import {
   buildFinishWorkoutSpeech, buildHoldMilestoneSpeech, buildPrepSpeech, buildRestSpeech,
   buildSession, buildSwitchSpeech, buildVoiceSampleSpeech, buildWalkLockSpeech,
   buildWalkMilestoneSpeech, buildWalkNotificationPlan, buildWorkStartSpeech,
-  clampWalkTargetMin, coachPersonaConfig, dayActivityStatus, dayPlanGroups,
+  clampWalkTargetMin, coachPersonaConfig, computeElapsedSec, dayActivityStatus, dayPlanGroups,
   defaultProfile, equipmentLabels, exerciseProgressInSession, formatPace, formatRepsTarget,
   formatRunDuration, formatSplitsInput, formatTempoSummary, formatThaiShortDate, guidedPosition,
   isValidDateKey, nextStepPreview, nextWalkTarget, parseDurationInput, parseImportJson,
   parsePaceInput, parseSplitsInput, parseTimeHHMM, pickBestThaiVoice, planExerciseIds,
   programWeek, pullExerciseIds, resolveText, runConsistencyWarnings, runPaceSecPerKm,
-  runSummary, sanitizeRunLogs, setLevelWithWalkSync, shouldPromptMondayWaist, streakDays,
-  toSpeech, validateBodyInput, weekStripStatus, weeklyRunDistance,
+  runSummary, sanitizeRunLogs, setLevelWithWalkSync, shouldPromptMondayWaist, splitSpeedPercent,
+  streakDays, toSpeech, validateBodyInput, weekStripStatus, weeklyRunDistance,
 } from "./domain.ts";
 import type { RunLog, SessionLog } from "./domain.ts";
+import { withThaiFonts } from "./theme.ts";
 
 const makeLog = (overrides: Partial<SessionLog>): SessionLog => ({
   id: overrides.id ?? "1",
@@ -508,4 +509,34 @@ test("export/import round-trips runLogs; old backup without runLogs still import
     assert.equal(old.logs.length, 1);
     assert.match(old.summaryTh, /ผลการวิ่ง 0 ครั้ง/);
   }
+});
+
+test("splitSpeedPercent gives fastest split 100% and slower splits shorter bars", () => {
+  const fastest = 8 * 60 + 52; // 532s (8'52")
+  const slowest = 13 * 60 + 32; // 812s (13'32")
+  const mid = 10 * 60 + 35; // 635s (10'35")
+  assert.equal(splitSpeedPercent(fastest, fastest), 100);
+  assert.ok(splitSpeedPercent(mid, fastest) > splitSpeedPercent(slowest, fastest));
+  assert.equal(splitSpeedPercent(slowest, fastest), 66);
+  assert.equal(splitSpeedPercent(99999, fastest), 18); // minimum floor
+  assert.equal(splitSpeedPercent(0, fastest), 18);
+});
+
+test("computeElapsedSec freezes cleanly while paused and resets at zero when paused", () => {
+  assert.equal(computeElapsedSec({ now: 15000, startedAt: 10000, pausedAt: null, pausedMs: 0 }), 5);
+  assert.equal(computeElapsedSec({ now: 25000, startedAt: 10000, pausedAt: 14000, pausedMs: 1000 }), 3);
+  // Reset while paused: startedAt === pausedAt stays frozen at 0 even as now advances
+  assert.equal(computeElapsedSec({ now: 50000, startedAt: 20000, pausedAt: 20000, pausedMs: 0 }), 0);
+});
+
+test("withThaiFonts maps fontWeight to NotoSansThai fontFamily and strips fontWeight", () => {
+  const mapped = withThaiFonts({
+    title: { fontSize: 20, fontWeight: "800" },
+    body: { fontSize: 15 },
+    box: { padding: 12 },
+  }, true);
+  assert.equal((mapped.title as Record<string, unknown>).fontFamily, "NotoSansThai_800ExtraBold");
+  assert.equal((mapped.title as Record<string, unknown>).fontWeight, undefined);
+  assert.equal((mapped.body as Record<string, unknown>).fontFamily, "NotoSansThai_400Regular");
+  assert.equal((mapped.box as Record<string, unknown>).fontFamily, undefined);
 });

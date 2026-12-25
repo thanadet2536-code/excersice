@@ -31,7 +31,7 @@ import { LivePlayer } from "./src/screens/LivePlayer";
 import { ProgressTab } from "./src/screens/ProgressTab";
 import { RunTab } from "./src/screens/RunTab";
 import { WalkPlayer } from "./src/screens/WalkPlayer";
-import { thaiFont } from "./src/theme";
+import { thaiFont, withThaiFonts } from "./src/theme";
 import type { AppColors } from "./src/theme";
 
 export const C: AppColors = {
@@ -45,6 +45,7 @@ export const C: AppColors = {
   onDark: "#FFFFFF",
   onDarkSoft: "#D6EAE1",
   deep: "#123B2F",
+  brandInk: "#123B2F",
   teal: "#0E7C6B",
   mint: "#DCF2E8",
   lime: "#D2EC73",
@@ -78,6 +79,7 @@ export const C_DARK: AppColors = {
   onDark: "#FFFFFF",
   onDarkSoft: "#D6EAE1",
   deep: "#114234",
+  brandInk: "#6EE7C8",
   teal: "#27B29B",
   mint: "#C7ECE0",
   lime: "#D2EC73",
@@ -139,7 +141,7 @@ function catAccent(cat: Category | BlockId, colors: AppColors): { fg: string; bg
       return { fg: colors.coral, bg: colors.coralSoft };
     case "lower":
     case "strength":
-      return { fg: colors.deep, bg: colors.cardSoft };
+      return { fg: colors.brandInk, bg: colors.cardSoft };
   }
 }
 
@@ -159,12 +161,13 @@ function formatThaiFullDate(dateKey: string): string {
 }
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     NotoSansThai_400Regular: require("./assets/fonts/NotoSansThai-Regular.ttf"),
     NotoSansThai_600SemiBold: require("./assets/fonts/NotoSansThai-SemiBold.ttf"),
     NotoSansThai_700Bold: require("./assets/fonts/NotoSansThai-Bold.ttf"),
     NotoSansThai_800ExtraBold: require("./assets/fonts/NotoSansThai-ExtraBold.ttf"),
   });
+  if (!fontsLoaded && !fontError) return null;
   return (
     <SafeAreaProvider>
       <MainApp fontsLoaded={Boolean(fontsLoaded)} />
@@ -234,6 +237,20 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, week]);
+
+  useEffect(() => {
+    if (loaded && profile.disclaimerAcceptedAt && profile.settings.trainingReminderEnabled) {
+      void syncDailyAndPostureReminders(profile);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    loaded,
+    profile.equipment.dumbbell,
+    profile.equipment.band,
+    profile.pullChoice,
+    profile.walkTargetMin,
+    profile.settings.quickDefault,
+  ]);
 
   const painCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -470,7 +487,7 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
                   onPress={() => setQuick(false)}
                   style={[s.modeBtn, !quick && s.modeBtnActive]}
                 >
-                  <Text style={[s.modeBtnTitle, !quick && { color: C.deep }]}>โหมดปกติ</Text>
+                  <Text style={[s.modeBtnTitle, !quick && { color: C.brandInk }]}>โหมดปกติ</Text>
                   <Text style={[s.modeBtnSub, !quick && { color: C.teal }]}>
                     ครบเซต {formatDuration(normalEst)}
                   </Text>
@@ -479,7 +496,7 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
                   onPress={() => setQuick(true)}
                   style={[s.modeBtn, quick && s.modeBtnActive]}
                 >
-                  <Text style={[s.modeBtnTitle, quick && { color: C.deep }]}>โหมดเร่งด่วน</Text>
+                  <Text style={[s.modeBtnTitle, quick && { color: C.brandInk }]}>โหมดเร่งด่วน</Text>
                   <Text style={[s.modeBtnSub, quick && { color: C.teal }]}>
                     1 เซต {formatDuration(quickEst)}
                   </Text>
@@ -778,7 +795,12 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
                 size={22}
                 color={active ? C.deep : C.muted}
               />
-              <Text style={[s.tabLabel, active && { color: C.deep, fontWeight: "800" }]}>
+              <Text
+                style={[s.tabLabel, active && { color: C.deep }, active && thaiFont("800", fontsLoaded)]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
                 {item.label}
               </Text>
             </Pressable>
@@ -922,7 +944,7 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
                 <View style={[s.acceptCheck, accepted && s.acceptCheckActive]}>
                   {accepted && <Ionicons name="checkmark" size={16} color={C.onDark} />}
                 </View>
-                <Text style={[s.acceptText, accepted && { color: C.deep, fontWeight: "800" }]}>
+                <Text style={[s.acceptText, accepted && { color: C.deep }, accepted && thaiFont("800", true)]}>
                   ฉันอ่านเข้าใจและยอมรับเงื่อนไขด้านบน
                 </Text>
               </Pressable>
@@ -942,7 +964,7 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
               style={[s.selectCard, dumbbell && s.selectCardActive]}
             >
               <View style={[s.selectIcon, dumbbell && { backgroundColor: C.teal }]}>
-                <Ionicons name="barbell-outline" size={26} color={dumbbell ? C.onDark : C.deep} />
+                <Ionicons name="barbell-outline" size={26} color={dumbbell ? C.onDark : C.brandInk} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={s.selectTitle}>ดัมเบล</Text>
@@ -960,7 +982,7 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
               style={[s.selectCard, band && s.selectCardActive]}
             >
               <View style={[s.selectIcon, band && { backgroundColor: C.teal }]}>
-                <Ionicons name="repeat-outline" size={26} color={band ? C.onDark : C.deep} />
+                <Ionicons name="repeat-outline" size={26} color={band ? C.onDark : C.brandInk} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={s.selectTitle}>ยางยืดออกกำลังกาย</Text>
@@ -976,11 +998,11 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
             <View style={s.previewCard}>
               <Text style={s.previewKicker}>ตัวอย่างแผนที่คุณจะได้</Text>
               <View style={s.previewRow}>
-                <Ionicons name="fitness-outline" size={18} color={C.deep} />
+                <Ionicons name="fitness-outline" size={18} color={C.brandInk} />
                 <Text style={s.previewText}>ท่าดึงหลังบน: {previewPullNames}</Text>
               </View>
               <View style={s.previewRow}>
-                <Ionicons name="water-outline" size={18} color={C.deep} />
+                <Ionicons name="water-outline" size={18} color={C.brandInk} />
                 <Text style={s.previewText}>
                   {resolveText("อุปกรณ์ยกน้ำหนัก: {weight}", previewProfile)}
                 </Text>
@@ -1001,7 +1023,7 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
               style={[s.selectCard, level === "beginner" && s.selectCardActive]}
             >
               <View style={[s.selectIcon, level === "beginner" && { backgroundColor: C.teal }]}>
-                <Ionicons name="walk-outline" size={26} color={level === "beginner" ? C.onDark : C.deep} />
+                <Ionicons name="walk-outline" size={26} color={level === "beginner" ? C.onDark : C.brandInk} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={s.selectTitle}>มือใหม่ · เดิน 25 นาที</Text>
@@ -1019,7 +1041,7 @@ function Onboarding({ onDone }: { onDone: (p: Profile) => void }) {
               style={[s.selectCard, level === "regular" && s.selectCardActive]}
             >
               <View style={[s.selectIcon, level === "regular" && { backgroundColor: C.teal }]}>
-                <Ionicons name="flash-outline" size={26} color={level === "regular" ? C.onDark : C.deep} />
+                <Ionicons name="flash-outline" size={26} color={level === "regular" ? C.onDark : C.brandInk} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={s.selectTitle}>เดินเป็นประจำ · เดิน 35 นาที</Text>
@@ -1202,8 +1224,8 @@ function Detail({
 
         <View style={[s.cueBox, { backgroundColor: C.card, borderColor: C.line }]}>
           <View style={s.cueBoxHead}>
-            <Ionicons name="layers-outline" size={20} color={C.deep} />
-            <Text style={[s.cueBoxTitle, { color: C.deep }]}>2. วิธีทำทีละขั้น</Text>
+            <Ionicons name="layers-outline" size={20} color={C.brandInk} />
+            <Text style={[s.cueBoxTitle, { color: C.brandInk }]}>2. วิธีทำทีละขั้น</Text>
           </View>
           <View style={{ gap: 10, marginTop: 4 }}>
             {ex.steps.map((st, i) => (
@@ -1254,10 +1276,10 @@ function Detail({
               style={s.guideToggleRow}
             >
               <View style={s.cueBoxHead}>
-                <Ionicons name="book-outline" size={20} color={C.deep} />
-                <Text style={[s.cueBoxTitle, { color: C.deep }]}>อ่านคำอธิบายและเทคนิคฉบับเต็ม</Text>
+                <Ionicons name="book-outline" size={20} color={C.brandInk} />
+                <Text style={[s.cueBoxTitle, { color: C.brandInk }]}>อ่านคำอธิบายและเทคนิคฉบับเต็ม</Text>
               </View>
-              <Ionicons name={showFullGuide ? "chevron-up" : "chevron-down"} size={20} color={C.deep} />
+              <Ionicons name={showFullGuide ? "chevron-up" : "chevron-down"} size={20} color={C.brandInk} />
             </Pressable>
             {showFullGuide && (
               <Text style={[s.body, { marginTop: 12, color: C.inkSoft }]}>
@@ -1852,7 +1874,7 @@ function Settings({
 
 function createStyles(C: AppColors, fontsLoaded: boolean) {
   const f = (w: "400" | "600" | "700" | "800") => thaiFont(w, fontsLoaded);
-  return StyleSheet.create({
+  return StyleSheet.create(withThaiFonts({
   root: { flex: 1, backgroundColor: C.bg },
   center: { alignItems: "center", justifyContent: "center", gap: 10 },
   splashLogo: {
@@ -2044,11 +2066,11 @@ function createStyles(C: AppColors, fontsLoaded: boolean) {
     position: "absolute", left: 0, right: 0, bottom: 0,
     flexDirection: "row", backgroundColor: C.card,
     borderTopWidth: 1, borderTopColor: C.line,
-    paddingTop: 8, paddingHorizontal: 10, gap: 4,
+    paddingTop: 8, paddingHorizontal: 6, gap: 2,
   },
   tabItem: {
     flex: 1, alignItems: "center", justifyContent: "center",
-    paddingVertical: 7, borderRadius: 16, gap: 2,
+    paddingVertical: 7, paddingHorizontal: 2, borderRadius: 16, gap: 2,
   },
   tabItemActive: { backgroundColor: C.mint },
   tabLabel: { fontSize: 11.5, fontWeight: "700", color: C.muted },
@@ -2214,5 +2236,5 @@ function createStyles(C: AppColors, fontsLoaded: boolean) {
     borderRadius: 12, padding: 10, marginTop: 10,
   },
   importErrText: { flex: 1, fontSize: 13, ...f("700"), color: C.red, lineHeight: 18 },
-});
+}, fontsLoaded));
 }

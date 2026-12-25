@@ -7,6 +7,7 @@ import {
 } from "../figure/poses";
 import { buildScene } from "../figure/scene";
 import type { Prim } from "../figure/scene";
+import { withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 
 // Animated SVG demonstration for one exercise (or brisk walking).
@@ -150,8 +151,8 @@ export function ExerciseFigure({
             style={[styles.pauseBtn, { backgroundColor: colors.card, borderColor: colors.line }]}
             accessibilityLabel={userPaused ? "เล่นภาพเคลื่อนไหวต่อ" : "หยุดภาพเคลื่อนไหว"}
           >
-            <Ionicons name={userPaused ? "play" : "pause"} size={18} color={colors.deep} />
-            <Text style={[styles.pauseText, { color: colors.deep }]}>
+            <Ionicons name={userPaused ? "play" : "pause"} size={18} color={colors.brandInk} />
+            <Text style={[styles.pauseText, { color: colors.brandInk }]}>
               {userPaused ? "เล่นภาพ" : "หยุดภาพ"}
             </Text>
           </Pressable>
@@ -167,7 +168,7 @@ export function ExerciseFigure({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   wrap: { alignItems: "center", gap: 8 },
   stage: {
     borderRadius: 18,
@@ -198,4 +199,4 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   labelText: { fontSize: 14.5, fontWeight: "800" },
-});
+}));

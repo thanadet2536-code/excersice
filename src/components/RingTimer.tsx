@@ -1,6 +1,7 @@
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
+import { withThaiFonts } from "../theme";
 
 export interface RingTimerProps {
   progress: number;
@@ -95,7 +96,7 @@ export function RingTimer({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   wrap: {
     alignItems: "center",
     justifyContent: "center",
@@ -126,4 +127,4 @@ const styles = StyleSheet.create({
     marginTop: 4,
     lineHeight: 19,
   },
-});
+}));

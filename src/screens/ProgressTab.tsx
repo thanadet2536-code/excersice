@@ -6,6 +6,7 @@ import {
   bodyLogDelta, formatThaiShortDate, streakDays, todayKey, validateBodyInput, weekStripStatus,
 } from "../domain";
 import type { BodyLog, SessionLog } from "../domain";
+import { withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 
 const DAY_TH = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
@@ -156,7 +157,7 @@ export function ProgressTab({
                 {DAY_TH[d.dayOfWeek]}
               </Text>
               <View style={styles.badgeIcons}>
-                {d.hasWorkout && <Ionicons name="barbell" size={13} color={colors.deep} />}
+                {d.hasWorkout && <Ionicons name="barbell" size={13} color={colors.brandInk} />}
                 {d.hasWalk && <Ionicons name="walk" size={14} color={colors.blue} />}
                 {!d.hasWorkout && !d.hasWalk && (
                   <View style={[styles.emptyDot, { backgroundColor: colors.line }]} />
@@ -388,7 +389,7 @@ export function ProgressTab({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   h1: { fontSize: 28, fontWeight: "800", letterSpacing: -0.4 },
   sub: { fontSize: 15, marginTop: 2, marginBottom: 14 },
   kpiRow: { flexDirection: "row", gap: 10, marginBottom: 12 },
@@ -466,4 +467,4 @@ const styles = StyleSheet.create({
   tinyPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
   tinyPillText: { fontSize: 11.5, fontWeight: "700" },
   logNote: { fontSize: 13.5, fontStyle: "italic", lineHeight: 19, marginTop: 2 },
-});
+}));

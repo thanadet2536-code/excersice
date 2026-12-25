@@ -4,9 +4,10 @@ import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-nativ
 import {
   SEED_RUN_LOG, formatPace, formatRunDuration, formatSplitsInput, formatThaiShortDate,
   isValidDateKey, parseDurationInput, parseSplitsInput, parseTimeHHMM, runConsistencyWarnings,
-  runPaceSecPerKm, runSummary, todayKey, weeklyRunDistance,
+  runPaceSecPerKm, runSummary, sanitizeRunLogs, splitSpeedPercent, todayKey, weeklyRunDistance,
 } from "../domain";
 import type { RunLog, RunPeriodSummary } from "../domain";
+import { thaiFont, withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 
 const num = (n: number, digits = 0): string =>
@@ -215,7 +216,7 @@ export function RunTab({
   };
 
   const importSeed = () => {
-    setRunLogs((prev) => (prev.some((r) => r.id === SEED_RUN_LOG.id) ? prev : [SEED_RUN_LOG, ...prev]));
+    setRunLogs((prev) => (prev.some((r) => r.id === SEED_RUN_LOG.id) ? prev : sanitizeRunLogs([SEED_RUN_LOG, ...prev])));
     setExpandedId(SEED_RUN_LOG.id);
     setSavedMsg("นำเข้าผลวิ่งจาก Mi Fitness แล้ว ตรวจ/แก้ไข/ลบได้ในการ์ดด้านล่าง");
     setTimeout(() => setSavedMsg(null), 4000);
@@ -414,7 +415,7 @@ export function RunTab({
                 {preview.warnings.map((w) => (
                   <Text key={w} style={[styles.warnText, { color: colors.amber }]}>{w}</Text>
                 ))}
-                <Text style={[styles.warnText, { color: colors.amber, fontWeight: "800" }]}>
+                <Text style={[styles.warnText, { color: colors.amber }, thaiFont("800", true)]}>
                   บันทึกต่อได้เลย คำเตือนนี้ไม่บล็อกการบันทึก
                 </Text>
               </View>
@@ -472,9 +473,6 @@ export function RunTab({
             const fastestPace = run.splits && run.splits.length > 0
               ? Math.min(...run.splits.map((sp) => sp.paceSecPerKm))
               : null;
-            const maxPace = run.splits && run.splits.length > 0
-              ? Math.max(...run.splits.map((sp) => sp.paceSecPerKm))
-              : 1;
             return (
               <View
                 key={run.id}
@@ -543,7 +541,7 @@ export function RunTab({
                                     styles.splitFill,
                                     {
                                       backgroundColor: isFastest ? colors.coral : colors.teal,
-                                      width: `${Math.max(18, (sp.paceSecPerKm / maxPace) * 100)}%`,
+                                      width: `${splitSpeedPercent(sp.paceSecPerKm, fastestPace ?? sp.paceSecPerKm)}%`,
                                     },
                                   ]}
                                 />
@@ -638,7 +636,7 @@ export function RunTab({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(withThaiFonts({
   h1: { fontSize: 28, fontWeight: "800", letterSpacing: -0.4 },
   sub: { fontSize: 15, marginTop: 2, marginBottom: 14, lineHeight: 21 },
   periodRow: { flexDirection: "row", gap: 10, marginBottom: 12 },
@@ -733,4 +731,4 @@ const styles = StyleSheet.create({
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
   },
   actionBtnText: { fontSize: 15, fontWeight: "800" },
-});
+}));
