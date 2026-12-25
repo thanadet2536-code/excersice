@@ -1,25 +1,45 @@
 // Renders a contact sheet (start / mid / end pose for every exercise +
 // walking) from the SAME pure pose/scene data the app uses, then screenshots
-// it with headless Chrome. Usage:
-//   node --experimental-strip-types scripts/contact-sheet.mjs [out.png]
+// it with headless Chrome/Edge. Cross-platform (Windows & Linux). Usage:
+//   node --experimental-strip-types scripts/contact-sheet.mjs [out.png] [--dark]
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { EXERCISES } from "../src/data.ts";
 import { POSES, WALK_ID, phaseAt } from "../src/figure/poses.ts";
-import { buildScene } from "../src/figure/scene.ts";
+import { buildScene, buildSceneDefs } from "../src/figure/scene.ts";
 
-const outPng = resolve(process.argv[2] ?? "/tmp/posturecoach-svg-contact-sheet.png");
+const rawArgs = process.argv.slice(2);
+const dark = rawArgs.includes("--dark");
+const positional = rawArgs.filter((a) => !a.startsWith("--"));
+const outPng = resolve(positional[0] ?? join(tmpdir(), dark ? "posturecoach-svg-dark.png" : "posturecoach-svg-contact-sheet.png"));
+
 const candidates = [
   process.env.CHROME_BIN,
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
   "/usr/bin/google-chrome",
   "/usr/bin/chromium",
   "/usr/bin/chromium-browser",
-  `${process.env.HOME}/workspace/.tools/chrome-linux64/chrome`,
+  process.env.HOME ? `${process.env.HOME}/workspace/.tools/chrome-linux64/chrome` : null,
 ].filter(Boolean);
 const chrome = candidates.find((c) => existsSync(c));
 if (!chrome) {
-  throw new Error(`No Chrome/Chromium binary found (checked: ${candidates.join(", ")})`);
+  throw new Error(`No Chrome/Chromium/Edge binary found (checked: ${candidates.join(", ")})`);
+}
+
+function defToSvg(d) {
+  const stops = d.stops
+    .map((s) => `<stop offset="${s.offset}" stop-color="${s.color}"${s.opacity !== undefined ? ` stop-opacity="${s.opacity}"` : ""}/>`)
+    .join("");
+  if (d.k === "linear") {
+    return `<linearGradient id="${d.id}" x1="${d.x1}" y1="${d.y1}" x2="${d.x2}" y2="${d.y2}">${stops}</linearGradient>`;
+  }
+  return `<radialGradient id="${d.id}" cx="${d.cx}" cy="${d.cy}" r="${d.r}" fx="${d.fx ?? d.cx}" fy="${d.fy ?? d.cy}">${stops}</radialGradient>`;
 }
 
 function primToSvg(p) {
@@ -40,10 +60,12 @@ function primToSvg(p) {
   }
 }
 
+const defsSvg = `<defs>${buildSceneDefs({ dark }).map(defToSvg).join("")}</defs>`;
+
 function cell(id, title, amount, caption) {
-  const svg = buildScene(id, amount).map(primToSvg).join("");
+  const svg = buildScene(id, amount, { dark }).map(primToSvg).join("");
   return `<figure>
-    <svg viewBox="0 0 320 240" width="320" height="240">${svg}</svg>
+    <svg viewBox="0 0 320 240" width="320" height="240">${defsSvg}${svg}</svg>
     <figcaption><b>${title}</b><br/>${caption}</figcaption>
   </figure>`;
 }
@@ -63,19 +85,22 @@ rows.push(
     cell(WALK_ID, "Brisk Walk Zone 2", 0.5, "ก้าวขาขวา"),
 );
 
+const bg = dark ? "#0D1A15" : "#FFFFFF";
+const ink = dark ? "#EEF6F1" : "#142B22";
+const border = dark ? "#274438" : "#E4DDD0";
 const html = `<!doctype html><html lang="th"><head><meta charset="utf-8"/>
 <style>
-  body{font-family:"Noto Sans Thai",sans-serif;background:#fff;margin:16px;color:#142B22}
+  body{font-family:"Noto Sans Thai",sans-serif;background:${bg};margin:16px;color:${ink}}
   h1{font-size:22px}
   .grid{display:grid;grid-template-columns:repeat(3,320px);gap:14px}
-  figure{margin:0;border:1px solid #E4DDD0;border-radius:12px;overflow:hidden}
+  figure{margin:0;border:1px solid ${border};border-radius:12px;overflow:hidden}
   figcaption{font-size:13px;padding:7px 10px;line-height:1.45}
 </style></head><body>
-<h1>PostureCoach — SVG ท่าออกกำลังกาย (เริ่ม / กลาง / ปลาย)</h1>
+<h1>PostureCoach — SVG ท่าออกกำลังกาย (${dark ? "Dark" : "Light"} · เริ่ม / กลาง / ปลาย)</h1>
 <div class="grid">${rows.join("")}</div>
 </body></html>`;
 
-const htmlPath = "/tmp/posturecoach-svg-contact-sheet.html";
+const htmlPath = join(tmpdir(), dark ? "posturecoach-svg-dark.html" : "posturecoach-svg-contact-sheet.html");
 writeFileSync(htmlPath, html);
 mkdirSync(dirname(outPng), { recursive: true });
 execFileSync(chrome, [
@@ -84,8 +109,8 @@ execFileSync(chrome, [
   "--disable-gpu",
   "--hide-scrollbars",
   "--force-device-scale-factor=1",
-  "--window-size=1040,4520",
+  "--window-size=1040,4560",
   `--screenshot=${outPng}`,
-  `file://${htmlPath}`,
+  pathToFileURL(htmlPath).href,
 ]);
 console.log(`contact sheet: ${outPng} (phase check move amount=${phaseAt(0.33).amount.toFixed(3)})`);

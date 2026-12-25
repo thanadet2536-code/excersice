@@ -1,12 +1,14 @@
 import { Ionicons } from "@expo/vector-icons";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from "react-native";
-import Svg, { Circle, Ellipse, Line, Path, Rect } from "react-native-svg";
+import Svg, {
+  Circle, Defs, Ellipse, Line, LinearGradient, Path, RadialGradient, Rect, Stop,
+} from "react-native-svg";
 import {
   POSES, WALK_ID, WALK_LABELS, cycleMsFor, phaseAt, phaseLabel,
 } from "../figure/poses";
-import { buildScene } from "../figure/scene";
-import type { Prim } from "../figure/scene";
+import { buildScene, buildSceneDefs } from "../figure/scene";
+import type { DefSpec, Prim } from "../figure/scene";
 import { withThaiFonts } from "../theme";
 import type { AppColors } from "../theme";
 
@@ -23,6 +25,8 @@ import type { AppColors } from "../theme";
 export interface ExerciseFigureProps {
   exerciseId: string;
   colors: AppColors;
+  /** optional dark mode override (otherwise inferred cleanly from colors.bg) */
+  isDark?: boolean;
   height?: number;
   /** show the Thai phase label under the figure */
   showLabel?: boolean;
@@ -30,6 +34,42 @@ export interface ExerciseFigureProps {
   showControls?: boolean;
   /** external pause (e.g. WalkPlayer paused, LivePlayer paused) */
   paused?: boolean;
+}
+
+function isDarkHex(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
+}
+
+function DefView({ def }: { def: DefSpec }) {
+  if (def.k === "linear") {
+    return (
+      <LinearGradient id={def.id} x1={def.x1} y1={def.y1} x2={def.x2} y2={def.y2}>
+        {def.stops.map((st, idx) => (
+          <Stop key={idx} offset={st.offset} stopColor={st.color} stopOpacity={st.opacity ?? 1} />
+        ))}
+      </LinearGradient>
+    );
+  }
+  return (
+    <RadialGradient
+      id={def.id}
+      cx={def.cx}
+      cy={def.cy}
+      r={def.r}
+      fx={def.fx ?? def.cx}
+      fy={def.fy ?? def.cy}
+    >
+      {def.stops.map((st, idx) => (
+        <Stop key={idx} offset={st.offset} stopColor={st.color} stopOpacity={st.opacity ?? 1} />
+      ))}
+    </RadialGradient>
+  );
 }
 
 function PrimView({ prim }: { prim: Prim }) {
@@ -78,6 +118,7 @@ function PrimView({ prim }: { prim: Prim }) {
 export function ExerciseFigure({
   exerciseId,
   colors,
+  isDark,
   height = 220,
   showLabel = true,
   showControls = false,
@@ -134,13 +175,20 @@ export function ExerciseFigure({
     : POSES[exerciseId]
       ? phaseLabel(POSES[exerciseId], reduceMotion ? "holdEnd" : phase)
       : "";
-  const prims = buildScene(exerciseId, shownAmount);
+  const darkMode = isDark ?? isDarkHex(colors.bg);
+  const defs = useMemo(() => buildSceneDefs({ dark: darkMode }), [darkMode]);
+  const prims = buildScene(exerciseId, shownAmount, { dark: darkMode });
   const width = (height * 320) / 240;
 
   return (
     <View style={styles.wrap}>
       <View style={[styles.stage, { backgroundColor: colors.cardSoft, borderColor: colors.line }]}>
         <Svg width={width} height={height} viewBox="0 0 320 240">
+          <Defs>
+            {defs.map((def) => (
+              <DefView key={def.id} def={def} />
+            ))}
+          </Defs>
           {prims.map((prim, i) => (
             <PrimView key={i} prim={prim} />
           ))}

@@ -5,7 +5,10 @@ import {
   PHASE_FRACTIONS, POSES, WALK_ID, easeInOut, frameFor, interpolatePose,
   phaseAt, phaseLabel, walkFrame,
 } from "./poses.ts";
-import { buildScene } from "./scene.ts";
+import type { Pt } from "./poses.ts";
+import { buildScene, buildSceneDefs } from "./scene.ts";
+
+const segLen = (a: Pt, b: Pt) => Math.hypot(b.x - a.x, b.y - a.y);
 
 test("every exercise in data.ts has a pose definition", () => {
   for (const ex of EXERCISES) {
@@ -76,17 +79,72 @@ test("walking gait moves legs in opposition and loops", () => {
   assert.ok(a.joints.wrL.x < a.joints.anL.x);
 });
 
-test("scene builder produces primitives for every exercise and walking", () => {
-  for (const ex of EXERCISES) {
-    for (const amount of [0, 0.5, 1]) {
-      const scene = buildScene(ex.id, amount);
-      assert.ok(scene.length > 20, `${ex.id} scene too small`);
-      for (const prim of scene) {
-        const nums = Object.values(prim).filter((v) => typeof v === "number") as number[];
-        assert.ok(nums.every(Number.isFinite), `${ex.id} non-finite coordinate`);
+test("scene builder produces valid primitives and gradient defs for light and dark modes", () => {
+  for (const dark of [false, true]) {
+    const defs = buildSceneDefs({ dark });
+    const defIds = new Set(defs.map((d) => d.id));
+    assert.ok(defIds.size >= 10, "expected gradient definitions");
+
+    for (const ex of EXERCISES) {
+      for (const amount of [0, 0.5, 1]) {
+        const scene = buildScene(ex.id, amount, { dark });
+        assert.ok(scene.length > 25, `${ex.id} scene too small`);
+        for (const prim of scene) {
+          const nums = Object.values(prim).filter((v) => typeof v === "number") as number[];
+          assert.ok(nums.every(Number.isFinite), `${ex.id} non-finite coordinate`);
+          // SVG safety rule: lines must never use url(#...) gradients
+          if (prim.k === "line") {
+            assert.ok(!prim.stroke.startsWith("url("), `${ex.id} line stroke must not use gradient URL`);
+          } else {
+            const fill = "fill" in prim ? prim.fill : "";
+            const m = /^url\(#([^)]+)\)$/.exec(fill);
+            if (m) assert.ok(defIds.has(m[1]), `${ex.id} references missing gradient #${m[1]}`);
+          }
+        }
       }
     }
+    assert.ok(buildScene(WALK_ID, 0.25, { dark }).length > 25);
   }
-  assert.ok(buildScene(WALK_ID, 0.25).length > 20);
   assert.throws(() => frameFor("no_such_exercise", 0));
+});
+
+test("biomechanical invariants: planted feet, mat contact, non-piked plank, and consistent bone lengths", () => {
+  const samples = [0, 0.25, 0.5, 0.75, 1];
+
+  // Reverse Lunge: front foot stays planted (no foot sliding!)
+  const rlStart = frameFor("reverse_lunge", 0).joints.anL;
+  for (const t of samples) {
+    const anL = frameFor("reverse_lunge", t).joints.anL;
+    assert.ok(segLen(rlStart, anL) < 1.5, `reverse_lunge front ankle slid at t=${t}`);
+  }
+
+  // Supine exercises: head rests flush on the yoga mat (MAT_TOP = 200)
+  for (const id of ["dead_bug", "glute_bridge"] as const) {
+    for (const t of samples) {
+      const hy = frameFor(id, t).joints.head.y;
+      assert.ok(hy >= 182 && hy <= 194, `${id} head floated or sank at t=${t} (y=${hy})`);
+    }
+  }
+
+  // Posterior-Tilt Plank: at peak tuck (t=1), pelvis lies along shL -> anL line (no triangle hip pike)
+  const plankEnd = frameFor("posterior_tilt_plank", 1).joints;
+  const lineFrac = (plankEnd.pelvis.x - plankEnd.shL.x) / (plankEnd.anL.x - plankEnd.shL.x);
+  const expectedLineY = plankEnd.shL.y + (plankEnd.anL.y - plankEnd.shL.y) * lineFrac;
+  assert.ok(Math.abs(plankEnd.pelvis.y - expectedLineY) <= 4.5, `plank piked: y=${plankEnd.pelvis.y}, line=${expectedLineY}`);
+
+  // One-Arm Row: at peak pull (t=1), working elbow rises above shoulder/torso back line
+  const rowEnd = frameFor("one_arm_row", 1).joints;
+  assert.ok(rowEnd.elL.y <= rowEnd.shL.y + 2, `one_arm_row elbow too low at t=1 (${rowEnd.elL.y} vs ${rowEnd.shL.y})`);
+
+  // Planar limb animations preserve bone length (no mid-motion shrinkage > 8%)
+  for (const id of ["lateral_raise", "wall_angels", "dead_bug", "one_arm_row", "romanian_deadlift"] as const) {
+    const f0 = frameFor(id, 0).joints;
+    const baseUA = segLen(f0.shL, f0.elL);
+    const baseFA = segLen(f0.elL, f0.wrL);
+    for (const t of samples) {
+      const ft = frameFor(id, t).joints;
+      assert.ok(Math.abs(segLen(ft.shL, ft.elL) - baseUA) / baseUA < 0.08, `${id} upper arm length drifted at t=${t}`);
+      assert.ok(Math.abs(segLen(ft.elL, ft.wrL) - baseFA) / baseFA < 0.08, `${id} forearm length drifted at t=${t}`);
+    }
+  }
 });
