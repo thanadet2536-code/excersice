@@ -19,16 +19,17 @@ import {
   buildDetailFullNarration, buildExportJson, buildSession, buildVoiceSampleSpeech,
   clampWalkTargetMin, coachPersonaConfig, dayActivityStatus, dayPlanGroups, defaultProfile,
   equipmentLabels, formatDuration, formatTempoSummary, formatThaiShortDate, nextWalkTarget,
-  parseImportJson, planExerciseIds, programWeek, pullExerciseIds, resolveRange, resolveText,
+  parseImportJson, planExerciseIds, programWeek, pullExerciseIds, resolveRange, resolveText, sanitizeRunLogs,
   setLevelWithWalkSync, shouldPromptMondayWaist, streakDays, todayKey, weekStripStatus,
 } from "./src/domain";
-import type { BodyLog, CoachPersona, Profile, SessionLog, ThemeMode } from "./src/domain";
+import type { BodyLog, CoachPersona, Profile, RunLog, SessionLog, ThemeMode } from "./src/domain";
 import { ExerciseFigure } from "./src/components/ExerciseFigure";
 import { UpdateManager } from "./src/components/UpdateManager";
 import type { UpdateManagerHandle } from "./src/components/UpdateManager";
 import { getInstalledVersion } from "./src/update/updateService";
 import { LivePlayer } from "./src/screens/LivePlayer";
 import { ProgressTab } from "./src/screens/ProgressTab";
+import { RunTab } from "./src/screens/RunTab";
 import { WalkPlayer } from "./src/screens/WalkPlayer";
 import { thaiFont } from "./src/theme";
 import type { AppColors } from "./src/theme";
@@ -104,7 +105,7 @@ const ThemeContext = createContext<{ colors: AppColors; isDark: boolean; s: AppS
   s: createStyles(LIGHT_C, false),
 });
 
-type Tab = "today" | "library" | "progress" | "settings";
+type Tab = "today" | "library" | "run" | "progress" | "settings";
 type Screen =
   | { name: "main" }
   | { name: "detail"; id: string }
@@ -178,6 +179,7 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
   const [profile, setProfile] = useState<Profile>(() => defaultProfile());
   const [logs, setLogs] = useState<SessionLog[]>([]);
   const [bodyLogs, setBodyLogs] = useState<BodyLog[]>([]);
+  const [runLogs, setRunLogs] = useState<RunLog[]>([]);
   const [tab, setTab] = useState<Tab>("today");
   const [screen, setScreen] = useState<Screen>({ name: "main" });
   const [quick, setQuick] = useState(false);
@@ -209,6 +211,8 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
           }
           if (Array.isArray(data.logs)) setLogs(data.logs);
           if (Array.isArray(data.bodyLogs)) setBodyLogs(data.bodyLogs);
+          // v0.3.0 storage has no runLogs -> sanitize returns [] (migration-safe)
+          setRunLogs(sanitizeRunLogs(data.runLogs));
         } catch {
           // start fresh on corrupt storage
         }
@@ -219,9 +223,9 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
 
   useEffect(() => {
     if (loaded) {
-      AsyncStorage.setItem(STORE_KEY, JSON.stringify({ profile, logs, bodyLogs })).catch(() => {});
+      AsyncStorage.setItem(STORE_KEY, JSON.stringify({ profile, logs, bodyLogs, runLogs })).catch(() => {});
     }
-  }, [loaded, profile, logs, bodyLogs]);
+  }, [loaded, profile, logs, bodyLogs, runLogs]);
 
   const week = programWeek(profile.programStartDate);
   useEffect(() => {
@@ -347,6 +351,7 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
   const tabItems: { key: Tab; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap; label: string }[] = [
     { key: "today", icon: "home-outline", activeIcon: "home", label: "วันนี้" },
     { key: "library", icon: "grid-outline", activeIcon: "grid", label: "คลังท่า" },
+    { key: "run", icon: "speedometer-outline", activeIcon: "speedometer", label: "วิ่ง" },
     { key: "progress", icon: "stats-chart-outline", activeIcon: "stats-chart", label: "ความคืบหน้า" },
     { key: "settings", icon: "settings-outline", activeIcon: "settings", label: "ตั้งค่า" },
   ];
@@ -707,6 +712,10 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
           </>
         )}
 
+        {tab === "run" && (
+          <RunTab runLogs={runLogs} setRunLogs={setRunLogs} colors={C} />
+        )}
+
         {tab === "progress" && (
           <ProgressTab
             logs={logs}
@@ -724,10 +733,12 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
             setProfile={setProfile}
             logs={logs}
             bodyLogs={bodyLogs}
+            runLogs={runLogs}
             onRestore={(restored) => {
               setProfile(restored.profile);
               setLogs(restored.logs);
               setBodyLogs(restored.bodyLogs);
+              setRunLogs(restored.runLogs);
               setQuick(Boolean(restored.profile.settings.quickDefault));
             }}
             onCheckUpdate={() => updateRef.current?.checkManually()}
@@ -740,6 +751,7 @@ function MainApp({ fontsLoaded }: { fontsLoaded: boolean }) {
                   onPress: () => {
                     setLogs([]);
                     setBodyLogs([]);
+                    setRunLogs([]);
                     setProfile(defaultProfile());
                     setQuick(false);
                   },
@@ -1283,6 +1295,7 @@ function Settings({
   setProfile,
   logs,
   bodyLogs,
+  runLogs,
   onRestore,
   onReset,
   onCheckUpdate,
@@ -1291,7 +1304,8 @@ function Settings({
   setProfile: React.Dispatch<React.SetStateAction<Profile>>;
   logs: SessionLog[];
   bodyLogs: BodyLog[];
-  onRestore: (data: { profile: Profile; logs: SessionLog[]; bodyLogs: BodyLog[] }) => void;
+  runLogs: RunLog[];
+  onRestore: (data: { profile: Profile; logs: SessionLog[]; bodyLogs: BodyLog[]; runLogs: RunLog[] }) => void;
   onReset: () => void;
   onCheckUpdate: () => void;
 }) {
@@ -1361,7 +1375,7 @@ function Settings({
 
   const handleExport = async () => {
     try {
-      const json = buildExportJson(profile, logs, bodyLogs);
+      const json = buildExportJson(profile, logs, bodyLogs, runLogs);
       await Share.share({
         title: "ข้อมูลสำรอง PostureCoach",
         message: json,
@@ -1386,7 +1400,7 @@ function Settings({
         {
           text: "กู้คืนข้อมูล",
           onPress: () => {
-            onRestore({ profile: parsed.profile, logs: parsed.logs, bodyLogs: parsed.bodyLogs });
+            onRestore({ profile: parsed.profile, logs: parsed.logs, bodyLogs: parsed.bodyLogs, runLogs: parsed.runLogs });
             setImportOpen(false);
             setImportText("");
             Alert.alert("กู้คืนสำเร็จ", parsed.summaryTh);
