@@ -7,7 +7,7 @@ on:
         description: "Release notes (Thai) for latest.json and GitHub Release"
         required: false
         type: string
-        default: "ปรับปุ่มควบคุม Live Player ติดขอบล่าง รองรับปุ่ม Back Android จับเวลาแม่นยำขึ้น เพิ่มกู้คืนข้อมูล JSON ลบประวัติ แจ้งเตือนเดินล็อกจอและเตือนประจำวัน คู่มือฝึกฉบับเต็ม โหมดฝึกด่วน โหมดมืด ฟอนต์ Noto Sans Thai และไอคอนใหม่"
+        default: "ยกเครื่องภาพสาธิตท่า SVG ให้เป็นสรีระกล้ามเนื้อสมจริงพร้อมแสงเงาและโหมดมืด แก้สีตัวอักษรโหมดมืด กราฟสปลิตแท็บวิ่ง แถบ 5 แท็บ การสลับนำจังหวะตอนหยุด และฟอนต์ Noto Sans Thai ครบทุกหน้า"
       upload_r2:
         description: "Upload APK + latest.json to Cloudflare R2 (requires CLOUDFLARE_API_TOKEN secret)"
         required: false
@@ -103,7 +103,7 @@ jobs:
 
       - name: Prepare APK and latest.json manifest
         env:
-          RELEASE_NOTES: ${{ inputs.notes || 'ปรับปรุงความสะดวก โหมดมืด ฟอนต์ไทย แจ้งเตือนเดินล็อกจอ กู้คืนสำรอง JSON คู่มือละเอียด และไอคอนใหม่' }}
+          RELEASE_NOTES: ${{ inputs.notes || 'ยกเครื่องภาพสาธิตท่า SVG ให้เป็นสรีระกล้ามเนื้อสมจริงพร้อมแสงเงาและโหมดมืด แก้สีตัวอักษรโหมดมืด กราฟสปลิตแท็บวิ่ง แถบ 5 แท็บ การสลับนำจังหวะตอนหยุด และฟอนต์ Noto Sans Thai ครบทุกหน้า' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           UPLOAD_R2: ${{ inputs.upload_r2 }}
@@ -142,7 +142,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: ${{ inputs.notes || 'ปรับปรุงความสะดวก โหมดมืด ฟอนต์ไทย แจ้งเตือนเดินล็อกจอ กู้คืนสำรอง JSON คู่มือละเอียด และไอคอนใหม่' }}
+          RELEASE_NOTES: ${{ inputs.notes || 'ยกเครื่องภาพสาธิตท่า SVG ให้เป็นสรีระกล้ามเนื้อสมจริงพร้อมแสงเงาและโหมดมืด แก้สีตัวอักษรโหมดมืด กราฟสปลิตแท็บวิ่ง แถบ 5 แท็บ การสลับนำจังหวะตอนหยุด และฟอนต์ Noto Sans Thai ครบทุกหน้า' }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
           TAG="v${VER}"
