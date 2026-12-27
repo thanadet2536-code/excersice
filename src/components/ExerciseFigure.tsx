@@ -17,9 +17,8 @@ import type { AppColors } from "../theme";
 // Motion: a single requestAnimationFrame clock drives cycle position; the
 // pure phaseAt() maps it to hold -> move (eased) -> hold -> return, and
 // buildScene() interpolates every joint, so movement is continuous rather
-// than a two-frame swap. The scene is ~45 primitives, so re-rendering this
-// small subtree each frame is cheap and keeps pause/resume exact (the clock
-// accumulates elapsed time instead of restarting the loop).
+// than a two-frame swap. The clock accumulates elapsed time to keep the
+// animation on the same frame when paused and resume from that frame.
 // Respects the OS reduced-motion setting by showing the end pose statically.
 
 export interface ExerciseFigureProps {
@@ -171,7 +170,7 @@ export function ExerciseFigure({
     : phaseAt(cycleT);
   const shownAmount = reduceMotion ? (isWalk ? 0 : 1) : amount;
   const label = isWalk
-    ? WALK_LABELS[cycleT < 0.5 ? 0 : 1]
+    ? WALK_LABELS[shownAmount < 0.5 ? 0 : 1]
     : POSES[exerciseId]
       ? phaseLabel(POSES[exerciseId], reduceMotion ? "holdEnd" : phase)
       : "";
@@ -193,7 +192,7 @@ export function ExerciseFigure({
             <PrimView key={i} prim={prim} />
           ))}
         </Svg>
-        {showControls && (
+        {showControls && !reduceMotion && (
           <Pressable
             onPress={() => setUserPaused((v) => !v)}
             style={[styles.pauseBtn, { backgroundColor: colors.card, borderColor: colors.line }]}

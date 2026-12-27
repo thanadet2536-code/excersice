@@ -7,8 +7,8 @@
 // (axis-aligned lines have a zero-width/height objectBoundingBox and vanish).
 // Only use `url(#...)` on closed <path>, <rect>, <circle>, and <ellipse> fills.
 
-import { POSES, WALK_ID, frameFor } from "./poses.ts";
-import type { EllipseSpec, Joints, PoseFrame, Pt } from "./poses.ts";
+import { GROUND_Y, POSES, STRIDE_SHOE, WALK_ID, frameFor, strideSoleY } from "./poses.ts";
+import type { Joints, PoseFrame, Pt } from "./poses.ts";
 
 export type Prim =
   | { k: "line"; x1: number; y1: number; x2: number; y2: number; stroke: string; w: number; opacity?: number; dash?: string; cap?: "round" | "butt" }
@@ -62,6 +62,7 @@ interface Palette {
   highlightFiber: string;
   arrow: string;
   guide: string;
+  guideSoft: string;
   dumbbellBar: string;
   dumbbellHi: string;
   band: string;
@@ -102,6 +103,7 @@ const LIGHT_PALETTE: Palette = {
   highlightFiber: "#FF784E",
   arrow: "#D44B27",
   guide: "#0E7C6B",
+  guideSoft: "rgba(14,124,107,0.14)",
   dumbbellBar: "#6D7F91",
   dumbbellHi: "#9FB0C0",
   band: "#D94925",
@@ -142,6 +144,7 @@ const DARK_PALETTE: Palette = {
   highlightFiber: "#FF9B7D",
   arrow: "#FF6F47",
   guide: "#49CEB6",
+  guideSoft: "rgba(73,206,182,0.18)",
   dumbbellBar: "#8DA0B2",
   dumbbellHi: "#B9CAD9",
   band: "#F0603C",
@@ -257,13 +260,15 @@ export function buildSceneDefs(opts?: SceneOptions): DefSpec[] {
   ];
 }
 
-const GROUND_Y = 212;
 const MAT_TOP = 200;
+const BENCH_TOP = 166;
+const JAMB_X = 180;
 
 const f1 = (n: number) => Number(n.toFixed(1));
 const add = (a: Pt, b: Pt): Pt => ({ x: a.x + b.x, y: a.y + b.y });
 const sub = (a: Pt, b: Pt): Pt => ({ x: a.x - b.x, y: a.y - b.y });
 const mul = (a: Pt, s: number): Pt => ({ x: a.x * s, y: a.y * s });
+const dot = (a: Pt, b: Pt): number => a.x * b.x + a.y * b.y;
 const len = (a: Pt): number => Math.hypot(a.x, a.y);
 const unit = (a: Pt): Pt => {
   const l = len(a) || 1;
@@ -347,10 +352,10 @@ function limbGarmentCuff(
 ): Prim[] {
   const seg = sub(b, a);
   const segLen = len(seg);
-  if (segLen < 4) return [];
+  if (segLen < 6) return [];
   const d = unit(seg);
   const n = perp(d);
-  const end = add(a, mul(d, segLen * coverFraction));
+  const end = add(a, mul(d, Math.max(6.5, segLen * coverFraction)));
   const aL = add(a, mul(n, rA));
   const aR = sub(a, mul(n, rA));
   const eL = add(end, mul(n, rCuff));
@@ -371,9 +376,9 @@ function limbGarmentCuff(
   ];
 }
 
-type HandStyle = "open" | "grip" | "point" | "flat_mat";
+type HandStyle = "open" | "grip" | "grip_front" | "point" | "flat_mat" | "flat_bench" | "jamb_press";
 
-/** Context-aware sculpted anatomical hand (open palm, dumbbell/band grip, chin-tuck pointer, mat press). */
+/** Context-aware sculpted anatomical hand. */
 function sculptedHand(
   elbow: Pt,
   wrist: Pt,
@@ -382,20 +387,48 @@ function sculptedHand(
   style: HandStyle,
   facing: 1 | -1 | 0,
 ): Prim[] {
-  const d = unit(sub(wrist, elbow));
+  const raw = sub(wrist, elbow);
+  const d = len(raw) > 1.5 ? unit(raw) : { x: 0, y: 1 };
   const n = perp(d);
-  if (style === "grip") {
-    // Curled fist knuckles + thumb wrapping over bar/band
-    const palmCenter = add(wrist, mul(d, 2.2));
-    const knuckleA = add(palmCenter, add(mul(d, 2.6), mul(n, -2.5)));
-    const knuckleB = add(palmCenter, add(mul(d, 2.6), mul(n, 2.5)));
+
+  if (style === "grip_front") {
+    // Forward-facing fist gripping horizontal band (knuckles visible toward viewer)
     return [
-      { k: "ellipse", cx: f1(palmCenter.x), cy: f1(palmCenter.y), rx: 4.8, ry: 4.2, fill, stroke: P.outline, sw: 0.85 },
+      { k: "rect", x: f1(wrist.x - 4.8), y: f1(wrist.y - 4.2), w: 9.6, h: 8.2, rx: 3.4, fill, stroke: P.outline, sw: 0.85 },
+      line({ x: wrist.x - 2.0, y: wrist.y - 2.8 }, { x: wrist.x - 2.0, y: wrist.y + 2.6 }, P.skinShade, 0.85, 0.45),
+      line({ x: wrist.x + 0.2, y: wrist.y - 3.0 }, { x: wrist.x + 0.2, y: wrist.y + 2.6 }, P.skinShade, 0.85, 0.45),
+      line({ x: wrist.x + 2.3, y: wrist.y - 2.8 }, { x: wrist.x + 2.3, y: wrist.y + 2.5 }, P.skinShade, 0.85, 0.45),
+    ];
+  }
+  if (style === "grip") {
+    const palmCenter = add(wrist, mul(d, 2.0));
+    const knuckleA = add(palmCenter, add(mul(d, 2.4), mul(n, -2.5)));
+    const knuckleB = add(palmCenter, add(mul(d, 2.4), mul(n, 2.5)));
+    return [
+      { k: "ellipse", cx: f1(palmCenter.x), cy: f1(palmCenter.y), rx: 4.7, ry: 4.1, fill, stroke: P.outline, sw: 0.85 },
       line(knuckleA, knuckleB, P.skinShade, 1.1, 0.55),
     ];
   }
+  if (style === "jamb_press") {
+    // Vertical open palm & extended fingers pressed flush against doorway jamb face (x = JAMB_X)
+    const contactX = Math.max(wrist.x + 2.2, JAMB_X - 0.3);
+    const heelY = wrist.y + 2.2;
+    const tipY = wrist.y - 10.2;
+    const backX = contactX - 5.2;
+    const dStr = [
+      `M ${f1(contactX)} ${f1(heelY)}`,
+      `L ${f1(contactX)} ${f1(tipY)}`,
+      `Q ${f1(contactX - 2.2)} ${f1(tipY - 0.8)} ${f1(contactX - 3.0)} ${f1(tipY + 2.2)}`,
+      `Q ${f1(backX)} ${f1((tipY + heelY) / 2)} ${f1(backX + 0.5)} ${f1(heelY)}`,
+      "Z",
+    ].join(" ");
+    return [
+      { k: "path", d: dStr, fill, stroke: P.outline, w: 0.8, join: "round" },
+      { k: "circle", cx: f1(backX - 0.3), cy: f1(wrist.y - 2.2), r: 1.9, fill },
+    ];
+  }
   if (style === "point") {
-    // Chin-tuck gentle curled hand with index finger reaching softly to chin reference
+    // Chin-tuck gentle curled hand with index finger reaching softly to initial chin point
     const dirSign = facing === -1 ? 1 : -1;
     const palm = add(wrist, mul(d, 2.2));
     const tip = { x: wrist.x + dirSign * 9.5, y: wrist.y - 9.2 };
@@ -411,16 +444,18 @@ function sculptedHand(
       { k: "path", d: fingerD, fill, stroke: P.outline, w: 0.7, join: "round" },
     ];
   }
-  if (style === "flat_mat") {
-    // Flat palm + fingers extending horizontally along mat/bench
+  if (style === "flat_mat" || style === "flat_bench") {
+    // Flat palm + fingers planted flush on horizontal mat or bench pad
+    const surfaceY = style === "flat_bench" ? BENCH_TOP : MAT_TOP;
     const dirX = facing === -1 ? -1 : 1;
-    const heel = { x: wrist.x - dirX * 1.5, y: wrist.y + 1.5 };
-    const tip = { x: wrist.x + dirX * 9.5, y: wrist.y + 1.5 };
+    const baseY = Math.min(surfaceY - 0.2, wrist.y + 5.2);
+    const heelX = wrist.x - dirX * 2.2;
+    const tipX = wrist.x + dirX * 9.8;
     const dStr = [
-      `M ${f1(heel.x)} ${f1(heel.y + 2.2)}`,
-      `L ${f1(heel.x)} ${f1(heel.y - 2.6)}`,
-      `Q ${f1((heel.x + tip.x) / 2)} ${f1(heel.y - 3.2)} ${f1(tip.x)} ${f1(tip.y - 0.5)}`,
-      `Q ${f1(tip.x + dirX * 1.2)} ${f1(tip.y + 1.8)} ${f1(tip.x - dirX * 1.5)} ${f1(heel.y + 2.2)}`,
+      `M ${f1(heelX)} ${f1(baseY)}`,
+      `Q ${f1(heelX - dirX * 0.6)} ${f1(baseY - 4.4)} ${f1(wrist.x + dirX * 1.5)} ${f1(baseY - 4.2)}`,
+      `Q ${f1((wrist.x + tipX) / 2)} ${f1(baseY - 3.6)} ${f1(tipX)} ${f1(baseY - 1.6)}`,
+      `Q ${f1(tipX + dirX * 1.0)} ${f1(baseY - 0.2)} ${f1(tipX - dirX * 1.0)} ${f1(baseY)}`,
       "Z",
     ].join(" ");
     return [{ k: "path", d: dStr, fill, stroke: P.outline, w: 0.8, join: "round" }];
@@ -452,6 +487,7 @@ function sculptedHand(
 /**
  * Full anatomical arm: deltoid/biceps/triceps + seamless elbow + forearm taper
  * + short-sleeve athletic T-shirt cap + sculpted hand.
+ * Handles front-view foreshortening (e.g. band_pull_apart arms reaching toward viewer).
  */
 function drawAnatomicalArm(
   sh: Pt, el: Pt, wr: Pt,
@@ -460,16 +496,55 @@ function drawAnatomicalArm(
   handStyle: HandStyle,
   facing: 1 | -1 | 0,
   isNear: boolean,
+  view: "side" | "front" = "side",
 ): Prim[] {
   const out: Prim[] = [];
-  // Upper arm (skin) with biceps/triceps curve (lateral edges only -> zero elbow seam)
+  const uaLen = len(sub(el, sh));
+  const faLen = len(sub(wr, el));
+  const reachLen = len(sub(wr, sh));
+
+  // Foreshortened front-view arm reaching forward toward the viewer (e.g. band_pull_apart start)
+  if (view === "front" && (uaLen < 18 || faLen < 16 || reachLen < 28)) {
+    const outSign = sh.x < 160 ? -1 : 1;
+    // Perspective-smoothed elbow so upper arm -> forearm never folds into a jagged Z-kink
+    const perspEl: Pt = {
+      x: (sh.x + wr.x) / 2 + outSign * 3.2,
+      y: Math.max(sh.y + 4.5, (sh.y + wr.y) / 2 + 2.5),
+    };
+    // Rounded 3D foreshortened T-shirt sleeve cap over deltoid
+    out.push({
+      k: "ellipse",
+      cx: f1(sh.x + outSign * 1.6),
+      cy: f1(sh.y + 2.2),
+      rx: 7.4,
+      ry: 7.8,
+      fill: shirtFill,
+      stroke: P.outline,
+      sw: 0.85,
+    });
+    // Foreshortened upper arm + elbow bridge + tapering forearm pointing toward viewer
+    out.push(...sculptedSegment(sh, perspEl, 5.8, 5.0, 0.8, 0.8, 0.45, skinFill, P.outline, 0.8, true));
+    out.push({ k: "circle", cx: f1(perspEl.x), cy: f1(perspEl.y), r: 4.9, fill: skinFill });
+    out.push(...sculptedSegment(perspEl, wr, 4.9, 3.8, 0.9, 0.9, 0.38, skinFill, P.outline, 0.8, true));
+    // Sleeve opening rim arc framing the emerging foreshortened arm
+    const rimY = sh.y + 6.5;
+    out.push({
+      k: "path",
+      d: `M ${f1(sh.x - 5.8)} ${f1(rimY)} Q ${f1(sh.x + outSign * 1.5)} ${f1(rimY + 2.8)} ${f1(sh.x + 5.8)} ${f1(rimY)}`,
+      fill: "none",
+      stroke: P.shirtRim,
+      w: 1.35,
+      opacity: 0.45,
+    });
+    out.push(...sculptedHand(perspEl, wr, skinFill, P, handStyle === "grip" ? "grip_front" : handStyle, facing));
+    return out;
+  }
+
+  // Standard planar anatomical arm
   out.push(...sculptedSegment(sh, el, 6.2, 4.9, 1.3, 0.9, 0.44, skinFill, P.outline, 0.8, true));
-  // Seamless fill-only elbow joint bridge
   out.push({ k: "circle", cx: f1(el.x), cy: f1(el.y), r: 4.8, fill: skinFill });
-  // Forearm with brachioradialis muscle fullness near elbow tapering to slender wrist
   out.push(...sculptedSegment(el, wr, 4.7, 3.1, 1.2, 0.7, 0.32, skinFill, P.outline, 0.8, true));
-  // Subtle forearm tone highlight on foreground arm
-  if (isNear && len(sub(wr, el)) > 14) {
+  if (isNear && faLen > 14) {
     const u = unit(sub(wr, el));
     const n = perp(u);
     out.push(line(
@@ -478,16 +553,38 @@ function drawAnatomicalArm(
       P.skinHi, 1.2, 0.35,
     ));
   }
-  // Fitted short-sleeve athletic T-shirt sleeve cap (covers upper 42% of humerus)
   out.push(...limbGarmentCuff(sh, el, 0.42, 7.6, 6.9, shirtFill, P.shirtRim, P.outline));
-  // Sculpted hand
   out.push(...sculptedHand(el, wr, skinFill, P, handStyle, facing));
   return out;
 }
 
-/** Modern athletic running/training sneaker with collar cut, midsole foam & outsole. */
-function sculptedShoe(ankle: Pt, toe: Pt, upper: string, P: Palette, isFront = false): Prim[] {
-  if (isFront) {
+type FootStyle =
+  | { kind: "front" }
+  | { kind: "planted"; surfaceY: number }
+  | { kind: "stride"; surfaceY: number }
+  | { kind: "toe_tuck"; surfaceY: number }
+  | { kind: "dorsum_down"; surfaceY: number }
+  | { kind: "supine" };
+
+/**
+ * Context-aware athletic training sneaker:
+ * - "front": symmetrical front-view sneaker on GROUND_Y
+ * - "planted": flat horizontal outsole flush on GROUND_Y or MAT_TOP
+ * - "stride": dynamic heel/toe pitch (walk_zone2, doorway rear heel lift) clamped to GROUND_Y
+ * - "toe_tuck": flexed forefoot & toes planted flat on surface, heel/sole angled back (plank, lunge rear foot)
+ * - "dorsum_down": relaxed kneeling/resting foot with instep/laces down on mat/bench and white sole facing up
+ * - "supine": shin-aligned sneaker orientation for dead_bug tabletop & extended legs
+ */
+function sculptedShoe(
+  knee: Pt,
+  ankle: Pt,
+  toe: Pt,
+  upper: string,
+  P: Palette,
+  style: FootStyle,
+  facing: 1 | -1 | 0,
+): Prim[] {
+  if (style.kind === "front") {
     const cx = ankle.x;
     const baseY = GROUND_Y;
     const upperD = [
@@ -510,96 +607,289 @@ function sculptedShoe(ankle: Pt, toe: Pt, upper: string, P: Palette, isFront = f
       { k: "path", d: soleD, fill: P.sole, stroke: P.soleEdge, w: 0.7, join: "round" },
     ];
   }
-  const dir = unit(sub(toe, ankle));
+
+  if (style.kind === "planted") {
+    const baseY = style.surfaceY;
+    const s = Math.abs(toe.x - ankle.x) > 1.5
+      ? (toe.x >= ankle.x ? 1 : -1)
+      : (facing === -1 ? -1 : 1);
+    const footLen = Math.max(17.5, Math.min(22.0, Math.abs(toe.x - ankle.x) + 2.4));
+    const heelX = ankle.x - s * 6.0;
+    const frontX = ankle.x + s * footLen;
+    const soleTopY = baseY - 2.8;
+    const collarY = Math.min(ankle.y - 0.8, baseY - 8.6);
+    const instepX = ankle.x + s * 4.8;
+    const instepY = Math.min(collarY + 0.4, baseY - 8.2);
+    const toeTopY = baseY - 5.4;
+
+    const upperD = [
+      `M ${f1(heelX)} ${f1(soleTopY)}`,
+      `Q ${f1(heelX - s * 1.4)} ${f1((soleTopY + collarY) / 2)} ${f1(ankle.x - s * 4.8)} ${f1(collarY)}`,
+      `Q ${f1(ankle.x)} ${f1(collarY + 1.4)} ${f1(instepX)} ${f1(instepY)}`,
+      `C ${f1(instepX + s * 5.2)} ${f1(instepY + 1.4)} ${f1(frontX - s * 4.5)} ${f1(toeTopY - 0.8)} ${f1(frontX - s * 0.8)} ${f1(toeTopY)}`,
+      `Q ${f1(frontX + s * 1.4)} ${f1(toeTopY + 1.2)} ${f1(frontX)} ${f1(soleTopY)}`,
+      "Z",
+    ].join(" ");
+    const soleD = [
+      `M ${f1(heelX - s * 0.5)} ${f1(soleTopY)}`,
+      `L ${f1(frontX + s * 0.4)} ${f1(soleTopY)}`,
+      `Q ${f1(frontX + s * 0.8)} ${f1(baseY)} ${f1(frontX - s * 0.8)} ${f1(baseY)}`,
+      `L ${f1(heelX - s * 0.2)} ${f1(baseY)}`,
+      `Q ${f1(heelX - s * 1.0)} ${f1(baseY - 1.2)} ${f1(heelX - s * 0.5)} ${f1(soleTopY)}`,
+      "Z",
+    ].join(" ");
+    return [
+      { k: "path", d: upperD, fill: upper, stroke: P.outline, w: 0.85, join: "round" },
+      line(
+        { x: ankle.x - s * 0.5, y: soleTopY - 3.4 },
+        { x: ankle.x + s * 8.5, y: soleTopY - 1.8 },
+        P.sole, 1.45, 0.72,
+      ),
+      { k: "path", d: soleD, fill: P.sole, stroke: P.soleEdge, w: 0.7, join: "round" },
+    ];
+  }
+
+  if (style.kind === "toe_tuck") {
+    // Flexed forefoot + toes planted flat on surfaceY; heel & main outsole angled up-back.
+    // s = direction the flexed toes point along surfaceY (always under the shin toward knee.x).
+    const baseY = style.surfaceY;
+    const s = knee.x < ankle.x ? -1 : 1;
+    const ankY = Math.min(ankle.y, baseY - 10.5);
+    const ballX = ankle.x + s * 1.4;
+    const tipX = ballX + s * 10.2;
+    const heelX = ankle.x - s * 5.8;
+    const heelY = Math.min(ankY - 2.6, baseY - 14.5);
+    const collarFrontX = ankle.x + s * 3.8;
+    const collarFrontY = ankY + 1.0;
+    const creaseX = ballX + s * 3.2;
+    const creaseY = baseY - 5.8;
+
+    const upperD = [
+      // Start at heel sole corner -> go up around ankle collar -> down instep -> forefoot crease -> flexed toe cap -> ball sole
+      `M ${f1(heelX)} ${f1(heelY + 2.2)}`,
+      `Q ${f1(heelX + s * 1.6)} ${f1(heelY - 1.2)} ${f1(ankle.x - s * 1.2)} ${f1(ankY - 2.4)}`,
+      `Q ${f1(ankle.x + s * 2.0)} ${f1(ankY - 1.0)} ${f1(collarFrontX)} ${f1(collarFrontY)}`,
+      `Q ${f1(collarFrontX + s * 0.4)} ${f1((collarFrontY + creaseY) / 2)} ${f1(creaseX)} ${f1(creaseY)}`,
+      `Q ${f1(tipX - s * 1.6)} ${f1(baseY - 5.8)} ${f1(tipX)} ${f1(baseY - 2.4)}`,
+      `L ${f1(ballX - s * 1.6)} ${f1(baseY - 2.4)}`,
+      `Q ${f1((heelX + ballX) / 2 - s * 1.0)} ${f1((heelY + baseY) / 2)} ${f1(heelX)} ${f1(heelY + 2.2)}`,
+      "Z",
+    ].join(" ");
+
+    // Continuous L-flexed rubber outsole wrapping heel -> midfoot -> planted toe box on surfaceY
+    const soleD = [
+      `M ${f1(heelX)} ${f1(heelY + 2.2)}`,
+      `Q ${f1((heelX + ballX) / 2 - s * 1.0)} ${f1((heelY + baseY) / 2)} ${f1(ballX - s * 1.6)} ${f1(baseY - 2.4)}`,
+      `L ${f1(tipX)} ${f1(baseY - 2.4)}`,
+      `Q ${f1(tipX + s * 0.8)} ${f1(baseY)} ${f1(tipX - s * 1.0)} ${f1(baseY)}`,
+      `L ${f1(ballX - s * 2.8)} ${f1(baseY)}`,
+      `Q ${f1((heelX + ballX) / 2 - s * 3.6)} ${f1((heelY + baseY) / 2 + 1.2)} ${f1(heelX - s * 2.5)} ${f1(heelY + 3.0)}`,
+      "Z",
+    ].join(" ");
+
+    return [
+      { k: "path", d: upperD, fill: upper, stroke: P.outline, w: 0.85, join: "round" },
+      line(
+        { x: ankle.x - s * 1.6, y: ankY + 1.8 },
+        { x: ballX + s * 0.8, y: baseY - 5.0 },
+        P.sole, 1.35, 0.72,
+      ),
+      { k: "path", d: soleD, fill: P.sole, stroke: P.soleEdge, w: 0.7, join: "round" },
+    ];
+  }
+
+  if (style.kind === "dorsum_down") {
+    // Relaxed kneeling / bench-resting foot: instep/laces rest along surfaceY (+y),
+    // while heel cup & white rubber outsole face UPWARD (-y).
+    const baseY = style.surfaceY;
+    const s = ankle.x <= knee.x ? -1 : 1;
+    const ankX = ankle.x;
+    const collarX = ankX - s * 2.8;
+    const heelX = ankX - s * 1.0;
+    const heelSoleY = baseY - 10.6;
+    const tipX = ankX + s * 18.0;
+    const dorsumY = baseY - 0.3;
+
+    const upperD = [
+      // Collar at shin side -> dorsum/laces resting along surfaceY -> pointed toe -> upper sole seam -> heel
+      `M ${f1(collarX)} ${f1(baseY - 7.8)}`,
+      `Q ${f1(ankX + s * 1.0)} ${f1(dorsumY - 0.4)} ${f1(ankX + s * 5.2)} ${f1(dorsumY)}`,
+      `L ${f1(tipX - s * 2.2)} ${f1(dorsumY)}`,
+      `Q ${f1(tipX + s * 0.8)} ${f1(dorsumY - 0.6)} ${f1(tipX)} ${f1(baseY - 2.8)}`,
+      `Q ${f1(ankX + s * 8.5)} ${f1(baseY - 6.8)} ${f1(heelX)} ${f1(heelSoleY + 2.4)}`,
+      `Q ${f1(collarX - s * 0.6)} ${f1(baseY - 8.8)} ${f1(collarX)} ${f1(baseY - 7.8)}`,
+      "Z",
+    ].join(" ");
+
+    // White rubber outsole facing UPWARD along top-posterior contour
+    const soleD = [
+      `M ${f1(heelX)} ${f1(heelSoleY + 2.4)}`,
+      `Q ${f1(ankX + s * 8.5)} ${f1(baseY - 6.8)} ${f1(tipX)} ${f1(baseY - 2.8)}`,
+      `Q ${f1(tipX + s * 0.4)} ${f1(baseY - 4.8)} ${f1(tipX - s * 1.4)} ${f1(baseY - 5.2)}`,
+      `Q ${f1(ankX + s * 8.0)} ${f1(baseY - 9.4)} ${f1(heelX - s * 0.6)} ${f1(heelSoleY)}`,
+      "Z",
+    ].join(" ");
+
+    return [
+      { k: "path", d: upperD, fill: upper, stroke: P.outline, w: 0.85, join: "round" },
+      line(
+        { x: ankX + s * 2.4, y: baseY - 4.6 },
+        { x: ankX + s * 10.6, y: baseY - 3.6 },
+        P.sole, 1.35, 0.72,
+      ),
+      { k: "path", d: soleD, fill: P.sole, stroke: P.soleEdge, w: 0.7, join: "round" },
+    ];
+  }
+
+  // "stride" or "supine": oriented along ankle -> toe with anatomically true plantar normal
+  const rawDir = sub(toe, ankle);
+  const dir = len(rawDir) > 1 ? unit(rawDir) : { x: facing === -1 ? -1 : 1, y: 0 };
   const n = perp(dir);
-  const down = n.y >= 0 ? n : mul(n, -1);
-  const heel = sub(ankle, mul(dir, 6.0));
-  const front = add(toe, mul(dir, 2.8));
-  const collarBack = sub(heel, mul(down, 5.2));
-  const instep = sub(add(ankle, mul(dir, 4.2)), mul(down, 6.2));
-  const toeTop = sub(front, mul(down, 2.6));
-  const botH = add(heel, mul(down, 3.8));
-  const botM = add(mid(heel, front), mul(down, 3.5));
-  const botF = add(front, mul(down, 3.6));
+  let down: Pt;
+  if (style.kind === "supine") {
+    // Plantar sole always faces along +shinDir (away from knee), laces face toward knee!
+    const shinDir = unit(sub(ankle, knee));
+    down = dot(n, shinDir) >= 0 ? n : mul(n, -1);
+  } else {
+    down = n.y >= 0 ? n : mul(n, -1);
+  }
+
+  let heel = style.kind === "supine"
+    ? sub(sub(ankle, mul(dir, 3.8)), mul(down, 1.4))
+    : sub(ankle, mul(dir, STRIDE_SHOE.heelOverhang));
+  let front = add(toe, mul(dir, STRIDE_SHOE.toeOverhang));
+
+  if (style.kind === "stride") {
+    // Prevent pitched outsole from penetrating below surfaceY
+    const lowest = strideSoleY(heel.y, front.y, down.y);
+    if (lowest > style.surfaceY) {
+      const lift = lowest - style.surfaceY;
+      heel = { x: heel.x, y: heel.y - lift };
+      front = { x: front.x, y: front.y - lift };
+    }
+  }
+
+  const collarBack = sub(heel, mul(down, 5.0));
+  const instep = sub(add(heel, mul(dir, 9.8)), mul(down, 6.0));
+  const toeTop = sub(front, mul(down, 2.5));
+  const botH = add(heel, mul(down, 3.6));
+  const botM = add(mid(heel, front), mul(down, 3.4));
+  const botF = add(front, mul(down, 3.4));
+  const soleHeel = add(heel, mul(down, STRIDE_SHOE.heelSoleDepth));
+  const soleToe = add(front, mul(down, STRIDE_SHOE.toeSoleDepth));
 
   const upperD = [
     `M ${f1(botH.x)} ${f1(botH.y)}`,
-    `Q ${f1(heel.x - dir.x * 1.5)} ${f1(heel.y - dir.y * 1.5)} ${f1(collarBack.x)} ${f1(collarBack.y)}`,
-    `Q ${f1(ankle.x)} ${f1(ankle.y - down.y * 2.5)} ${f1(instep.x)} ${f1(instep.y)}`,
-    `C ${f1(instep.x + dir.x * 5)} ${f1(instep.y + down.y * 1.5)} ${f1(toeTop.x - dir.x * 4)} ${f1(toeTop.y - down.y * 1.2)} ${f1(toeTop.x)} ${f1(toeTop.y)}`,
-    `Q ${f1(front.x + dir.x * 1.4)} ${f1(front.y)} ${f1(botF.x)} ${f1(botF.y)}`,
+    `Q ${f1(heel.x - dir.x * 1.4)} ${f1(heel.y - dir.y * 1.4)} ${f1(collarBack.x)} ${f1(collarBack.y)}`,
+    `Q ${f1(lerpPt(collarBack, instep, 0.48).x + down.x * 1.2)} ${f1(lerpPt(collarBack, instep, 0.48).y + down.y * 1.2)} ${f1(instep.x)} ${f1(instep.y)}`,
+    `C ${f1(instep.x + dir.x * 5)} ${f1(instep.y + dir.y * 5 + down.y * 1.2)} ${f1(toeTop.x - dir.x * 4)} ${f1(toeTop.y - dir.y * 4 - down.y * 1.0)} ${f1(toeTop.x)} ${f1(toeTop.y)}`,
+    `Q ${f1(front.x + dir.x * 1.3)} ${f1(front.y + dir.y * 1.3)} ${f1(botF.x)} ${f1(botF.y)}`,
     `Q ${f1(botM.x)} ${f1(botM.y)} ${f1(botH.x)} ${f1(botH.y)}`,
     "Z",
   ].join(" ");
   const soleD = [
     `M ${f1(botH.x)} ${f1(botH.y)}`,
     `Q ${f1(botM.x)} ${f1(botM.y)} ${f1(botF.x)} ${f1(botF.y)}`,
-    `L ${f1(botF.x + down.x * 2.7)} ${f1(botF.y + down.y * 2.7)}`,
-    `Q ${f1(botM.x + down.x * 2.4)} ${f1(botM.y + down.y * 2.4)} ${f1(botH.x + down.x * 2.9)} ${f1(botH.y + down.y * 2.9)}`,
+    `L ${f1(soleToe.x)} ${f1(soleToe.y)}`,
+    `Q ${f1(botM.x + down.x * 2.4)} ${f1(botM.y + down.y * 2.4)} ${f1(soleHeel.x)} ${f1(soleHeel.y)}`,
     "Z",
   ].join(" ");
-  const stripeA = add(heel, add(mul(dir, 5.5), mul(down, 0.2)));
-  const stripeB = add(heel, add(mul(dir, 14.5), mul(down, 1.4)));
+  const stripeA = add(heel, add(mul(dir, 5.2), mul(down, 0.2)));
+  const stripeB = add(heel, add(mul(dir, 13.8), mul(down, 1.3)));
   return [
     { k: "path", d: upperD, fill: upper, stroke: P.outline, w: 0.85, join: "round" },
-    line(stripeA, stripeB, P.sole, 1.5, 0.72),
+    line(stripeA, stripeB, P.sole, 1.45, 0.72),
     { k: "path", d: soleD, fill: P.sole, stroke: P.soleEdge, w: 0.7, join: "round" },
   ];
+}
+
+function footStyleFor(id: string, isNear: boolean, kn: Pt, an: Pt, toe: Pt, view: "side" | "front"): FootStyle {
+  if (view === "front") return { kind: "front" };
+  if (id === WALK_ID) return { kind: "stride", surfaceY: GROUND_Y };
+  if (id === "dead_bug") return { kind: "supine" };
+  if (id === "glute_bridge") return { kind: "planted", surfaceY: MAT_TOP };
+  if (id === "posterior_tilt_plank") return { kind: "toe_tuck", surfaceY: MAT_TOP };
+  if (id === "half_kneeling_hip_flexor") {
+    if (isNear) return { kind: "planted", surfaceY: MAT_TOP };
+    // Auto-support both dorsum-down horizontal foot AND tucked-toe rear foot
+    const tucked = an.y < 188.5 && toe.y >= 194.5;
+    return tucked ? { kind: "toe_tuck", surfaceY: MAT_TOP } : { kind: "dorsum_down", surfaceY: MAT_TOP };
+  }
+  if (id === "one_arm_row") {
+    return isNear
+      ? { kind: "planted", surfaceY: GROUND_Y }
+      : { kind: "dorsum_down", surfaceY: BENCH_TOP };
+  }
+  if (id === "reverse_lunge") {
+    if (isNear) return { kind: "planted", surfaceY: GROUND_Y };
+    // Smoothly transition rear foot from standing planted -> flexed toe-tuck as leg steps behind knee
+    return kn.x - an.x >= 9
+      ? { kind: "toe_tuck", surfaceY: GROUND_Y }
+      : { kind: "planted", surfaceY: GROUND_Y };
+  }
+  if (id === "doorway_chest_stretch" && !isNear && an.y < 203.2) {
+    return { kind: "stride", surfaceY: GROUND_Y };
+  }
+  return { kind: "planted", surfaceY: GROUND_Y };
 }
 
 /**
  * Full anatomical leg: quadriceps/hamstring thigh + seamless knee + sculpted
  * gastrocnemius calf tapering to slender ankle + fitted mid-thigh athletic
- * shorts leg + modern athletic sneaker.
+ * shorts leg + context-aware athletic sneaker.
  */
 function drawAnatomicalLeg(
+  id: string,
   hip: Pt, kn: Pt, an: Pt, toe: Pt,
   skinFill: string, shortsFill: string, shoeFill: string,
   P: Palette,
   view: "side" | "front",
   facing: 1 | -1 | 0,
   isNear: boolean,
-  sideSign: 1 | -1, // for front view symmetry
+  sideSign: 1 | -1,
 ): Prim[] {
   const out: Prim[] = [];
   const thighDir = unit(sub(kn, hip));
   const thighN = perp(thighDir);
-  // Determine which normal points to the anterior (front/quad) side
+  const shinDir = unit(sub(an, kn));
+  const shinN = perp(shinDir);
+
+  // Determine true anatomical anterior (quad/tibia) vs posterior (hamstring/calf) side
+  // using the knee-flexion bisector (hamstring & calf always lie on the concave inside of knee flexion).
   let frontIsLeft = true;
+  let calfIsLeft = false;
   if (view === "front") {
     frontIsLeft = sideSign > 0;
+    calfIsLeft = sideSign < 0;
   } else {
-    const faceX = facing === -1 ? -1 : 1;
-    // Use foot toe direction or facing vector to find anterior side of thigh/calf
-    const footDir = sub(toe, an);
-    const refX = Math.abs(footDir.x) > 4 ? Math.sign(footDir.x) : faceX;
-    frontIsLeft = thighN.x * refX >= 0;
+    const toHip = unit(sub(hip, kn));
+    const kneeInside = add(toHip, shinDir); // points into concave popliteal/calf side when knee is bent
+    const crossKnee = Math.abs(thighDir.x * shinDir.y - thighDir.y * shinDir.x);
+    if (crossKnee > 0.18 && len(kneeInside) > 0.25) {
+      frontIsLeft = dot(thighN, kneeInside) < 0;
+      calfIsLeft = dot(shinN, kneeInside) > 0;
+    } else {
+      const antVec: Pt =
+        id === "dead_bug" || id === "glute_bridge"
+          ? { x: 0, y: -1 }
+          : id === "posterior_tilt_plank"
+            ? { x: 0, y: 1 }
+            : { x: facing === -1 ? -1 : 1, y: 0 };
+      frontIsLeft = dot(thighN, antVec) >= 0;
+      calfIsLeft = dot(shinN, antVec) < 0;
+    }
   }
+
   const quadBulge = frontIsLeft ? 2.6 : 1.5;
   const hamBulge = frontIsLeft ? 1.5 : 2.6;
 
-  // Bare anatomical thigh (quadriceps + hamstring curve, seamless at knee)
   out.push(...sculptedSegment(hip, kn, 9.4, 6.2, quadBulge, hamBulge, 0.42, skinFill, P.outline, 0.85, true));
-  // Seamless patella / knee joint bridge
   out.push({ k: "circle", cx: f1(kn.x), cy: f1(kn.y), r: 6.1, fill: skinFill });
 
-  // Lower leg: distinct posterior gastrocnemius calf belly tapering to slender ankle!
-  const shinDir = unit(sub(an, kn));
-  const shinN = perp(shinDir);
-  let calfIsLeft = false;
-  if (view === "front") {
-    calfIsLeft = sideSign < 0;
-  } else {
-    const footDir = sub(toe, an);
-    const refX = Math.abs(footDir.x) > 4 ? Math.sign(footDir.x) : (facing === -1 ? -1 : 1);
-    // Posterior calf is opposite to anterior shin/toe direction
-    calfIsLeft = shinN.x * refX < 0;
-  }
   const shinL = view === "front" ? 1.6 : (calfIsLeft ? 3.2 : 0.4);
   const shinR = view === "front" ? 1.6 : (calfIsLeft ? 0.4 : 3.2);
   out.push(...sculptedSegment(kn, an, 5.9, 3.6, shinL, shinR, 0.34, skinFill, P.outline, 0.85, true));
 
-  // Subtle calf/quad light definition on foreground leg
   if (isNear && view === "side") {
     const calfSide = calfIsLeft ? 1 : -1;
     out.push(line(
@@ -609,15 +899,13 @@ function drawAnatomicalLeg(
     ));
   }
 
-  // Fitted mid-thigh athletic shorts leg (covers upper 46% of thigh)
   out.push(...limbGarmentCuff(hip, kn, 0.46, 10.6, 8.9, shortsFill, P.shortsRim, P.outline));
 
-  // Short white athletic ankle sock collar
-  const sockTop = lerpPt(kn, an, 0.88);
+  const sockTop = lerpPt(kn, an, 0.86);
   out.push(...sculptedSegment(sockTop, an, 3.8, 3.6, 0.2, 0.2, 0.5, P.sole, P.soleEdge, 0.5));
 
-  // Athletic sneaker
-  out.push(...sculptedShoe(an, toe, shoeFill, P, view === "front"));
+  const fStyle = footStyleFor(id, isNear, kn, an, toe, view);
+  out.push(...sculptedShoe(kn, an, toe, shoeFill, P, fStyle, facing));
   return out;
 }
 
@@ -675,6 +963,43 @@ function motionArrow(from: Pt, to: Pt, opacity: number, P: Palette, ctrl?: Pt): 
   ];
 }
 
+/** Crisp 90-degree joint angle coaching bracket (`∟`) between segments vertex->ptA and vertex->ptB. */
+function rightAngleMarker(
+  vertex: Pt,
+  ptA: Pt,
+  ptB: Pt,
+  size: number,
+  P: Palette,
+  opacity = 0.76,
+): Prim[] {
+  if (opacity <= 0.04) return [];
+  const uA = unit(sub(ptA, vertex));
+  const uB = unit(sub(ptB, vertex));
+  const a = add(vertex, mul(uA, size));
+  const b = add(vertex, mul(uB, size));
+  const c = add(vertex, add(mul(uA, size), mul(uB, size)));
+  const fillD = `M ${f1(vertex.x)} ${f1(vertex.y)} L ${f1(a.x)} ${f1(a.y)} L ${f1(c.x)} ${f1(c.y)} L ${f1(b.x)} ${f1(b.y)} Z`;
+  const strokeD = `M ${f1(a.x)} ${f1(a.y)} L ${f1(c.x)} ${f1(c.y)} L ${f1(b.x)} ${f1(b.y)}`;
+  return [
+    { k: "path", d: fillD, fill: P.guideSoft, opacity: opacity * 0.9, join: "miter" },
+    { k: "path", d: strokeD, fill: "none", stroke: P.guide, w: 1.55, opacity, join: "miter" },
+  ];
+}
+
+/** Curved coaching cue arc with miniature arrowhead (e.g. posterior pelvic tilt / tuck). */
+function guideArcArrow(from: Pt, ctrl: Pt, to: Pt, P: Palette, opacity = 0.78): Prim[] {
+  if (opacity <= 0.04) return [];
+  const d = `M ${f1(from.x)} ${f1(from.y)} Q ${f1(ctrl.x)} ${f1(ctrl.y)} ${f1(to.x)} ${f1(to.y)}`;
+  const ang = Math.atan2(to.y - ctrl.y, to.x - ctrl.x);
+  const hl = 5.8;
+  const p1 = { x: to.x - hl * Math.cos(ang - 0.52), y: to.y - hl * Math.sin(ang - 0.52) };
+  const p2 = { x: to.x - hl * Math.cos(ang + 0.52), y: to.y - hl * Math.sin(ang + 0.52) };
+  return [
+    { k: "path", d, fill: "none", stroke: P.guide, w: 1.7, opacity, join: "round" },
+    { k: "path", d: `M ${f1(to.x)} ${f1(to.y)} L ${f1(p1.x)} ${f1(p1.y)} L ${f1(p2.x)} ${f1(p2.y)} Z`, fill: P.guide, opacity, join: "round" },
+  ];
+}
+
 function yogaMat(P: Palette, kneePadX?: number): Prim[] {
   const out: Prim[] = [
     { k: "rect", x: 26, y: MAT_TOP, w: 268, h: 12, rx: 6, fill: P.matSide, stroke: P.outline, sw: 0.8 },
@@ -693,14 +1018,15 @@ function yogaMat(P: Palette, kneePadX?: number): Prim[] {
 
 function props(id: string, frame: PoseFrame, P: Palette): Prim[] {
   const out: Prim[] = [];
+  const j = frame.joints;
   switch (id) {
     case "doorway_chest_stretch":
-      // Architectural 3/4 doorway opening showing jamb depth clearly
-      out.push({ k: "rect", x: 188, y: 18, w: 70, h: GROUND_Y - 18, rx: 2, fill: P.propRecess });
-      out.push({ k: "rect", x: 180, y: 18, w: 12, h: GROUND_Y - 18, rx: 2, fill: P.prop, stroke: P.outline, sw: 0.9 });
-      out.push({ k: "rect", x: 188, y: 18, w: 4, h: GROUND_Y - 18, rx: 1, fill: P.propDark, opacity: 0.45 });
-      out.push({ k: "rect", x: 252, y: 18, w: 12, h: GROUND_Y - 18, rx: 2, fill: P.prop, stroke: P.outline, sw: 0.9 });
-      out.push({ k: "rect", x: 172, y: 10, w: 100, h: 12, rx: 3, fill: P.propDark, stroke: P.outline, sw: 0.9 });
+      // 3/4 doorway architecture: recess + far jamb + lintel + near jamb post at x=JAMB_X
+      out.push({ k: "rect", x: JAMB_X + 8, y: 18, w: 70, h: GROUND_Y - 18, rx: 2, fill: P.propRecess });
+      out.push({ k: "rect", x: JAMB_X + 72, y: 18, w: 12, h: GROUND_Y - 18, rx: 2, fill: P.prop, stroke: P.outline, sw: 0.9 });
+      out.push({ k: "rect", x: JAMB_X, y: 18, w: 12, h: GROUND_Y - 18, rx: 2, fill: P.prop, stroke: P.outline, sw: 0.9 });
+      out.push({ k: "rect", x: JAMB_X + 8, y: 18, w: 4, h: GROUND_Y - 18, rx: 1, fill: P.propDark, opacity: 0.45 });
+      out.push({ k: "rect", x: JAMB_X - 8, y: 10, w: 100, h: 12, rx: 3, fill: P.propDark, stroke: P.outline, sw: 0.9 });
       break;
     case "wall_angels":
       out.push({ k: "rect", x: 68, y: 16, w: 184, h: GROUND_Y - 16, rx: 10, fill: P.propLight, stroke: P.prop, sw: 1.2 });
@@ -710,28 +1036,22 @@ function props(id: string, frame: PoseFrame, P: Palette): Prim[] {
       out.push({ k: "rect", x: 102, y: 16, w: 24, h: GROUND_Y - 16, rx: 3, fill: P.propLight, stroke: P.prop, sw: 1 });
       out.push({ k: "rect", x: 122, y: 16, w: 6, h: GROUND_Y - 16, rx: 2, fill: P.prop });
       out.push({ k: "rect", x: 102, y: GROUND_Y - 11, w: 26, h: 11, rx: 2, fill: P.propDark });
-      // Subtle vertical cervical alignment guide line
-      out.push(line({ x: 141, y: 18 }, { x: 141, y: 100 }, P.guide, 1.3, 0.35, "3 4"));
       break;
     case "half_kneeling_hip_flexor":
-      out.push(...yogaMat(P, 121));
+      out.push(...yogaMat(P, j.knR.x));
       break;
     case "dead_bug":
-      out.push(...yogaMat(P));
-      // Lumbar-contact check indicator under lower back
-      out.push({ k: "rect", x: 122, y: MAT_TOP - 2, w: 24, h: 3.5, rx: 1.5, fill: P.guide, opacity: 0.55 });
-      break;
     case "glute_bridge":
     case "posterior_tilt_plank":
       out.push(...yogaMat(P));
       break;
     case "one_arm_row":
-      // Realistic knee-height padded gym bench (top y = 167, slim pad so hanging dumbbell reads cleanly)
+      // Padded gym bench (top y = 166, wide enough to cleanly support hand + resting knee/shin/instep)
       out.push(line({ x: 78, y: 175 }, { x: 70, y: GROUND_Y }, P.propDark, 6.0));
-      out.push(line({ x: 172, y: 175 }, { x: 180, y: GROUND_Y }, P.propDark, 6.0));
-      out.push(line({ x: 74, y: 198 }, { x: 176, y: 198 }, P.prop, 3.5));
-      out.push({ k: "rect", x: 66, y: 166, w: 120, h: 10, rx: 4.5, fill: P.propDark, stroke: P.outline, sw: 0.9 });
-      out.push({ k: "rect", x: 68, y: 166, w: 116, h: 4.5, rx: 2.5, fill: P.prop });
+      out.push(line({ x: 186, y: 175 }, { x: 194, y: GROUND_Y }, P.propDark, 6.0));
+      out.push(line({ x: 74, y: 198 }, { x: 190, y: 198 }, P.prop, 3.5));
+      out.push({ k: "rect", x: 64, y: BENCH_TOP, w: 138, h: 10, rx: 4.5, fill: P.propDark, stroke: P.outline, sw: 0.9 });
+      out.push({ k: "rect", x: 66, y: BENCH_TOP, w: 134, h: 4.5, rx: 2.5, fill: P.prop });
       break;
     case WALK_ID: {
       const shift = (frame.extras.strideT ?? 0) * 60;
@@ -740,16 +1060,28 @@ function props(id: string, frame: PoseFrame, P: Palette): Prim[] {
         const x = rawX < -10 ? rawX + 348 : rawX;
         out.push(line({ x, y: GROUND_Y + 9 }, { x: x + 28, y: GROUND_Y + 9 }, P.propDark, 3.0, 0.45));
       }
-      out.push(line({ x: 160, y: 18 }, { x: 160, y: 196 }, P.guide, 1.4, 0.28, "4 5"));
-      out.push(line({ x: 108, y: 66 }, { x: 128, y: 66 }, P.guide, 2.0, 0.28));
-      out.push(line({ x: 98, y: 82 }, { x: 124, y: 82 }, P.guide, 1.8, 0.22));
-      out.push(line({ x: 112, y: 98 }, { x: 128, y: 98 }, P.guide, 1.6, 0.18));
+      out.push(line({ x: 108, y: 66 }, { x: 128, y: 66 }, P.guide, 2.0, 0.26));
+      out.push(line({ x: 98, y: 82 }, { x: 124, y: 82 }, P.guide, 1.8, 0.20));
+      out.push(line({ x: 112, y: 98 }, { x: 128, y: 98 }, P.guide, 1.6, 0.16));
       break;
     }
     default:
       break;
   }
   return out;
+}
+
+function sideTorsoNormals(id: string, shMid: Pt, hipMid: Pt, facing: 1 | -1 | 0): { spine: Pt; frontNormal: Pt } {
+  const spine = unit(sub(shMid, hipMid));
+  let frontNormal = perp(spine);
+  if (id === "dead_bug" || id === "glute_bridge") {
+    if (frontNormal.y > 0) frontNormal = mul(frontNormal, -1);
+  } else if (id === "posterior_tilt_plank" || id === "one_arm_row") {
+    if (frontNormal.y < 0) frontNormal = mul(frontNormal, -1);
+  } else if (facing !== 0) {
+    if (frontNormal.x * facing < 0) frontNormal = mul(frontNormal, -1);
+  }
+  return { spine, frontNormal };
 }
 
 /** Sculpted athletic torso (pectoral/waist taper, fitted tee, tailored shorts, anatomical neck). */
@@ -770,7 +1102,6 @@ function sculptedTorso(
     const yWaist = lerpPt(shMid, hipMid, 0.72).y;
     const yHem = hipMid.y + 1.5;
 
-    // Anatomical neck + trapezius slope extending cleanly up behind chin/jaw
     const neckTopY = j.head.y + 4;
     const neckD = [
       `M ${f1(shMid.x - 13)} ${f1(yTop + 2)}`,
@@ -781,7 +1112,6 @@ function sculptedTorso(
     ].join(" ");
     out.push({ k: "path", d: neckD, fill: P.skin, stroke: P.outline, w: 0.75, join: "round" });
 
-    // Tailored athletic shorts pelvis base with subtle split seam
     const shortsD = [
       `M ${f1(hipMid.x - hipHalf)} ${f1(yHem - 2)}`,
       `L ${f1(hipMid.x + hipHalf)} ${f1(yHem - 2)}`,
@@ -793,10 +1123,8 @@ function sculptedTorso(
       "Z",
     ].join(" ");
     out.push({ k: "path", d: shortsD, fill: P.shorts, stroke: P.outline, w: 0.9, join: "round" });
-    // Shorts waistband stripe
     out.push(line({ x: hipMid.x - hipHalf + 1, y: yHem + 0.5 }, { x: hipMid.x + hipHalf - 1, y: yHem + 0.5 }, P.shortsRim, 2.2, 0.5));
 
-    // Athletic V-taper performance T-shirt torso
     const shirtD = [
       `M ${f1(shMid.x - shHalf)} ${f1(yTop + 8)}`,
       `C ${f1(shMid.x - shHalf + 3)} ${f1(yTop - 2)} ${f1(shMid.x - 13)} ${f1(yTop - 3)} ${f1(shMid.x - 9)} ${f1(yTop - 1.5)}`,
@@ -809,7 +1137,6 @@ function sculptedTorso(
     ].join(" ");
     out.push({ k: "path", d: shirtD, fill: P.shirt, stroke: P.outline, w: 0.95, join: "round" });
 
-    // Crew-neck collar trim + subtle pectoral contour shading
     out.push({
       k: "path",
       d: `M ${f1(shMid.x - 8.8)} ${f1(yTop - 0.5)} Q ${f1(shMid.x)} ${f1(yTop + 7.2)} ${f1(shMid.x + 8.8)} ${f1(yTop - 0.5)}`,
@@ -829,59 +1156,54 @@ function sculptedTorso(
   }
 
   // Side view (standing, hinged, supine, prone, bench row)
-  const spine = unit(sub(shMid, hipMid));
-  let frontNormal = perp(spine);
-  if (id === "dead_bug" || id === "glute_bridge") {
-    if (frontNormal.y > 0) frontNormal = mul(frontNormal, -1);
-  } else if (id === "posterior_tilt_plank" || id === "one_arm_row") {
-    if (frontNormal.y < 0) frontNormal = mul(frontNormal, -1);
-  } else if (facing !== 0) {
-    if (frontNormal.x * facing < 0) frontNormal = mul(frontNormal, -1);
-  }
+  const { spine, frontNormal } = sideTorsoNormals(id, shMid, hipMid, facing);
+  const isSupine = id === "dead_bug" || id === "glute_bridge";
+  const clampMat = (pt: Pt): Pt => (isSupine ? { x: pt.x, y: Math.min(MAT_TOP - 0.2, pt.y) } : pt);
 
-  // Anatomical neck extending from shoulder/collar seamlessly up into skull base (zero gap!)
   const neckIntoHead = lerpPt(j.neck, j.head, 0.58);
   out.push(...sculptedSegment(shMid, neckIntoHead, 6.2, 5.2, 0.5, 0.5, 0.45, P.skin, P.outline, 0.75, true));
 
-  // Responsive anatomical torso landmarks
   const lumbarSag = id === "posterior_tilt_plank" ? (extras.lumbarSag ?? 0) * 3.8 : 0;
   const upperChest = add(lerpPt(hipMid, shMid, 0.78), mul(frontNormal, 11.4));
-  const upperBack = sub(lerpPt(hipMid, shMid, 0.80), mul(frontNormal, 9.8));
+  const upperBack = clampMat(sub(lerpPt(hipMid, shMid, 0.80), mul(frontNormal, 9.8)));
   const bellyDepth = id === "stomach_vacuum"
     ? 1.5 + (extras.belly ?? 10) * 0.65
     : 8.6 + lumbarSag * 0.7;
   const waistFront = add(lerpPt(hipMid, shMid, 0.36), mul(frontNormal, bellyDepth));
-  const lowerBack = sub(lerpPt(hipMid, shMid, 0.42), mul(frontNormal, 7.6 - lumbarSag));
+  // For dead_bug, lumbar spine presses flush against MAT_TOP (zero gap under lower back!)
+  const rawLowerBack = sub(lerpPt(hipMid, shMid, 0.42), mul(frontNormal, id === "dead_bug" ? 9.6 : 7.6 - lumbarSag));
+  const lowerBack = clampMat(rawLowerBack);
+  const midBack = clampMat(sub(lerpPt(hipMid, shMid, 0.65), mul(frontNormal, 10.0)));
   const hemCenter = add(hipMid, mul(spine, 6.5));
   const hemFront = add(hemCenter, mul(frontNormal, id === "stomach_vacuum" ? Math.max(7.2, bellyDepth + 1.2) : 9.2));
-  const hemBack = sub(hemCenter, mul(frontNormal, 9.6));
+  const hemBack = clampMat(sub(hemCenter, mul(frontNormal, 9.6)));
   const hipFront = add(hipMid, mul(frontNormal, 8.8));
-  const glutePeak = sub(sub(hipMid, mul(spine, 3.5)), mul(frontNormal, 12.2));
+  const glutePeak = clampMat(sub(sub(hipMid, mul(spine, 3.5)), mul(frontNormal, 11.8)));
+  const gluteUpper = clampMat(sub(hipMid, mul(frontNormal, 10.4)));
   const hipBase = sub(hipMid, mul(spine, 9.5));
+  const hipUnder = clampMat(sub(hipBase, mul(frontNormal, 5.5)));
   const shoulderCap = add(shMid, mul(spine, 6.8));
 
-  // Tailored athletic shorts pelvis wrap (with sculpted glute curve)
   const hipD = [
     `M ${f1(hemBack.x)} ${f1(hemBack.y)}`,
     `L ${f1(hemFront.x)} ${f1(hemFront.y)}`,
     `Q ${f1(hipFront.x)} ${f1(hipFront.y)} ${f1(add(hipBase, mul(frontNormal, 4.5)).x)} ${f1(add(hipBase, mul(frontNormal, 4.5)).y)}`,
-    `Q ${f1(sub(hipBase, mul(frontNormal, 5.5)).x)} ${f1(sub(hipBase, mul(frontNormal, 5.5)).y)} ${f1(glutePeak.x)} ${f1(glutePeak.y)}`,
-    `Q ${f1(sub(hipMid, mul(frontNormal, 10.8)).x)} ${f1(sub(hipMid, mul(frontNormal, 10.8)).y)} ${f1(hemBack.x)} ${f1(hemBack.y)}`,
+    `Q ${f1(hipUnder.x)} ${f1(hipUnder.y)} ${f1(glutePeak.x)} ${f1(glutePeak.y)}`,
+    `Q ${f1(gluteUpper.x)} ${f1(gluteUpper.y)} ${f1(hemBack.x)} ${f1(hemBack.y)}`,
     "Z",
   ].join(" ");
   out.push({ k: "path", d: hipD, fill: P.shorts, stroke: P.outline, w: 0.9, join: "round" });
 
-  // Fitted athletic T-shirt torso with anatomical chest & spinal curve
+  const collarFront = add(shMid, add(mul(spine, 4.2), mul(frontNormal, 7.5)));
   const torsoD = [
     `M ${f1(hemBack.x)} ${f1(hemBack.y)}`,
-    `C ${f1(lowerBack.x)} ${f1(lowerBack.y)} ${f1(sub(lerpPt(hipMid, shMid, 0.65), mul(frontNormal, 10.2)).x)} ${f1(sub(lerpPt(hipMid, shMid, 0.65), mul(frontNormal, 10.2)).y)} ${f1(upperBack.x)} ${f1(upperBack.y)}`,
-    `Q ${f1(shoulderCap.x)} ${f1(shoulderCap.y)} ${f1(add(shMid, add(mul(spine, 4.2), mul(frontNormal, 7.5))).x)} ${f1(add(shMid, add(mul(spine, 4.2), mul(frontNormal, 7.5))).y)}`,
+    `C ${f1(lowerBack.x)} ${f1(lowerBack.y)} ${f1(midBack.x)} ${f1(midBack.y)} ${f1(upperBack.x)} ${f1(upperBack.y)}`,
+    `Q ${f1(shoulderCap.x)} ${f1(shoulderCap.y)} ${f1(collarFront.x)} ${f1(collarFront.y)}`,
     `C ${f1(upperChest.x)} ${f1(upperChest.y)} ${f1(waistFront.x)} ${f1(waistFront.y)} ${f1(hemFront.x)} ${f1(hemFront.y)}`,
     "Z",
   ].join(" ");
   out.push({ k: "path", d: torsoD, fill: P.shirt, stroke: P.outline, w: 0.95, join: "round" });
 
-  // Subtle athletic chest/ribcage highlight seam
   const hiA = add(lerpPt(hipMid, shMid, 0.80), mul(frontNormal, 7.8));
   const hiB = add(lerpPt(hipMid, shMid, 0.36), mul(frontNormal, Math.max(2.0, bellyDepth - 3.2)));
   out.push({
@@ -892,16 +1214,28 @@ function sculptedTorso(
   return out;
 }
 
+function sideHeadBasis(id: string, head: Pt, neck: Pt, facing: 1 | -1 | 0): { up: Pt; face: Pt } {
+  const up = unit(sub(head, neck));
+  let face = perp(up);
+  if (id === "dead_bug" || id === "glute_bridge") {
+    if (face.y > 0) face = mul(face, -1);
+  } else if (id === "posterior_tilt_plank" || id === "one_arm_row") {
+    if (face.y < 0) face = mul(face, -1);
+  } else {
+    const dirSign = facing === -1 ? -1 : 1;
+    if (face.x * dirSign < 0) face = mul(face, -1);
+  }
+  return { up, face };
+}
+
 /** Realistic human head with sculpted profile/jawline, nose, brow, ear, and layered athletic hair. */
 function sculptedHead(
   id: string, head: Pt, neck: Pt, view: "side" | "front", facing: 1 | -1 | 0, P: Palette,
 ): Prim[] {
   const out: Prim[] = [];
   if (view === "front") {
-    // Symmetric ears
     out.push({ k: "ellipse", cx: f1(head.x - 11.4), cy: f1(head.y + 1.0), rx: 2.3, ry: 3.8, fill: P.skinFar, stroke: P.outline, sw: 0.7 });
     out.push({ k: "ellipse", cx: f1(head.x + 11.4), cy: f1(head.y + 1.0), rx: 2.3, ry: 3.8, fill: P.skinFar, stroke: P.outline, sw: 0.7 });
-    // Sculpted jaw & cheekbone silhouette (not an egg!)
     const faceD = [
       `M ${f1(head.x)} ${f1(head.y - 14.2)}`,
       `C ${f1(head.x + 9.2)} ${f1(head.y - 14.2)} ${f1(head.x + 11.5)} ${f1(head.y - 7.5)} ${f1(head.x + 10.8)} ${f1(head.y + 0.8)}`,
@@ -911,7 +1245,6 @@ function sculptedHead(
       "Z",
     ].join(" ");
     out.push({ k: "path", d: faceD, fill: P.skin, stroke: P.outline, w: 0.85, join: "round" });
-    // Layered athletic short hair
     const hairD = [
       `M ${f1(head.x - 11.0)} ${f1(head.y - 0.8)}`,
       `C ${f1(head.x - 12.6)} ${f1(head.y - 10.5)} ${f1(head.x - 7.5)} ${f1(head.y - 16.4)} ${f1(head.x + 0.5)} ${f1(head.y - 16.4)}`,
@@ -927,7 +1260,6 @@ function sculptedHead(
       d: `M ${f1(head.x - 4.8)} ${f1(head.y - 12.5)} Q ${f1(head.x + 0.5)} ${f1(head.y - 14.0)} ${f1(head.x + 5.2)} ${f1(head.y - 11.8)}`,
       fill: "none", stroke: P.hairHi, w: 1.5, opacity: 0.55,
     });
-    // Subtle anatomical facial features (brows, eyes, nose bridge shadow, calm mouth)
     out.push(line({ x: head.x - 6.2, y: head.y - 2.6 }, { x: head.x - 2.4, y: head.y - 3.0 }, "#2A201B", 1.2, 0.78));
     out.push(line({ x: head.x + 2.4, y: head.y - 3.0 }, { x: head.x + 6.2, y: head.y - 2.6 }, "#2A201B", 1.2, 0.78));
     out.push({ k: "ellipse", cx: f1(head.x - 4.2), cy: f1(head.y - 0.4), rx: 1.4, ry: 1.0, fill: "#231B16", opacity: 0.82 });
@@ -941,20 +1273,13 @@ function sculptedHead(
     return out;
   }
 
-  // Side view: oriented head frame with true anatomical facial profile
-  const up = unit(sub(head, neck));
-  let face = perp(up);
-  if (id === "dead_bug" || id === "glute_bridge") {
-    if (face.y > 0) face = mul(face, -1);
-  } else if (id === "posterior_tilt_plank" || id === "one_arm_row") {
-    if (face.y < 0) face = mul(face, -1);
-  } else {
-    const dirSign = facing === -1 ? -1 : 1;
-    if (face.x * dirSign < 0) face = mul(face, -1);
-  }
+  const { up, face } = sideHeadBasis(id, head, neck, facing);
+  const isSupine = id === "dead_bug" || id === "glute_bridge";
+  const pt = (fAmt: number, uAmt: number): Pt => {
+    const raw = add(head, add(mul(face, fAmt), mul(up, uAmt)));
+    return isSupine ? { x: raw.x, y: Math.min(MAT_TOP - 0.1, raw.y) } : raw;
+  };
 
-  const pt = (fAmt: number, uAmt: number): Pt => add(head, add(mul(face, fAmt), mul(up, uAmt)));
-  // Cranial + facial profile landmarks
   const occiput = pt(-11.2, 1.5);
   const backCrown = pt(-8.8, 10.5);
   const crown = pt(-0.8, 13.6);
@@ -970,7 +1295,7 @@ function sculptedHead(
   const headD = [
     `M ${f1(jawAngle.x)} ${f1(jawAngle.y)}`,
     `Q ${f1(nape.x)} ${f1(nape.y)} ${f1(occiput.x)} ${f1(occiput.y)}`,
-    `C ${f1(occiput.x - face.x * 0.5 + up.x * 5)} ${f1(occiput.y - face.y * 0.5 + up.y * 5)} ${f1(backCrown.x)} ${f1(backCrown.y)} ${f1(crown.x)} ${f1(crown.y)}`,
+    `C ${f1(pt(-11.7, 6.5).x)} ${f1(pt(-11.7, 6.5).y)} ${f1(backCrown.x)} ${f1(backCrown.y)} ${f1(crown.x)} ${f1(crown.y)}`,
     `C ${f1(pt(5.5, 13.2).x)} ${f1(pt(5.5, 13.2).y)} ${f1(pt(9.6, 10.6).x)} ${f1(pt(9.6, 10.6).y)} ${f1(forehead.x)} ${f1(forehead.y)}`,
     `L ${f1(brow.x)} ${f1(brow.y)}`,
     `Q ${f1(pt(11.6, 1.4).x)} ${f1(pt(11.6, 1.4).y)} ${f1(noseTip.x)} ${f1(noseTip.y)}`,
@@ -983,7 +1308,7 @@ function sculptedHead(
 
   const hairD = [
     `M ${f1(pt(-9.2, -5.0).x)} ${f1(pt(-9.2, -5.0).y)}`,
-    `C ${f1(pt(-13.4, -0.5).x)} ${f1(pt(-13.4, -0.5).y)} ${f1(pt(-12.2, 9.8).x)} ${f1(pt(-12.2, 9.8).y)} ${f1(pt(-1.5, 15.2).x)} ${f1(pt(-1.5, 15.2).y)}`,
+    `C ${f1(pt(-13.2, -0.5).x)} ${f1(pt(-13.2, -0.5).y)} ${f1(pt(-12.0, 9.8).x)} ${f1(pt(-12.0, 9.8).y)} ${f1(pt(-1.5, 15.2).x)} ${f1(pt(-1.5, 15.2).y)}`,
     `C ${f1(pt(7.2, 15.6).x)} ${f1(pt(7.2, 15.6).y)} ${f1(pt(11.4, 11.4).x)} ${f1(pt(11.4, 11.4).y)} ${f1(pt(9.2, 7.6).x)} ${f1(pt(9.2, 7.6).y)}`,
     `Q ${f1(pt(4.5, 9.0).x)} ${f1(pt(4.5, 9.0).y)} ${f1(pt(-0.6, 6.2).x)} ${f1(pt(-0.6, 6.2).y)}`,
     `Q ${f1(pt(-3.5, 3.0).x)} ${f1(pt(-3.5, 3.0).y)} ${f1(pt(-4.2, -1.8).x)} ${f1(pt(-4.2, -1.8).y)}`,
@@ -993,19 +1318,15 @@ function sculptedHead(
 
   out.push({ k: "path", d: headD, fill: P.skin, stroke: P.outline, w: 0.85, join: "round" });
   out.push({ k: "path", d: hairD, fill: P.hair, join: "round" });
-  // Subtle hair highlight strand
   out.push({
     k: "path",
     d: `M ${f1(pt(-6.8, 10.6).x)} ${f1(pt(-6.8, 10.6).y)} Q ${f1(pt(-0.5, 13.0).x)} ${f1(pt(-0.5, 13.0).y)} ${f1(pt(5.8, 11.4).x)} ${f1(pt(5.8, 11.4).y)}`,
     fill: "none", stroke: P.hairHi, w: 1.5, opacity: 0.52,
   });
-  // Detailed anatomical ear
   const ear = pt(-2.2, -1.5);
   out.push({ k: "ellipse", cx: f1(ear.x), cy: f1(ear.y), rx: 2.3, ry: 3.1, fill: P.skin, stroke: P.skinShade, sw: 0.75 });
-  // Brow & realistic profile eye (not a giant dot)
   out.push(line(pt(5.6, 3.6), pt(9.2, 3.8), "#261D18", 1.2, 0.78));
   out.push({ k: "ellipse", cx: f1(pt(7.2, 1.6).x), cy: f1(pt(7.2, 1.6).y), rx: 1.4, ry: 0.9, fill: "#231B16", opacity: 0.86 });
-  // Subtle jaw shadow line
   out.push(line(pt(0.5, -9.2), pt(6.5, -9.4), P.skinShade, 0.9, 0.42));
   return out;
 }
@@ -1018,7 +1339,7 @@ function groundShadow(id: string, j: Joints, P: Palette): Prim {
     return { k: "ellipse", cx: f1((j.knR.x + j.anL.x) / 2), cy: MAT_TOP + 1, rx: 68, ry: 4.2, fill: P.shadow };
   }
   if (id === "one_arm_row") {
-    return { k: "ellipse", cx: 146, cy: GROUND_Y + 2, rx: 78, ry: 5.5, fill: P.shadow };
+    return { k: "ellipse", cx: 146, cy: GROUND_Y + 2, rx: 82, ry: 5.5, fill: P.shadow };
   }
   const cx = (j.anL.x + j.anR.x) / 2;
   const rx = Math.max(34, Math.abs(j.anL.x - j.anR.x) / 2 + 22);
@@ -1026,13 +1347,14 @@ function groundShadow(id: string, j: Joints, P: Palette): Prim {
 }
 
 /**
- * Target-muscle radial aura + anatomically aligned muscle-belly fiber ribbon
- * anchored to the live pose skeleton.
+ * Target-muscle radial aura + anatomically aligned muscle-belly fiber ribbons
+ * anchored precisely to each exercise's true target anatomy in docs/SPEC.md.
  */
 function targetMuscleOverlay(id: string, frame: PoseFrame, amount: number, P: Palette): Prim[] {
   const out: Prim[] = [];
   const j = frame.joints;
-  const glowOp = id === WALK_ID ? 0.25 : 0.24 + amount * 0.42;
+  const shMid = mid(j.shL, j.shR);
+  const glowOp = id === WALK_ID ? 0.24 : 0.24 + amount * 0.42;
 
   for (const hl of frame.highlights) {
     out.push({
@@ -1049,8 +1371,8 @@ function targetMuscleOverlay(id: string, frame: PoseFrame, amount: number, P: Pa
     const u = unit(sub(b, a));
     const n = perp(u);
     const fiber2 = line(
-      add(lerpPt(a, b, 0.22), mul(n, rA * 0.45)),
-      add(lerpPt(a, b, 0.78), mul(n, rB * 0.45)),
+      add(lerpPt(a, b, 0.22), mul(n, rA * 0.42)),
+      add(lerpPt(a, b, 0.78), mul(n, rB * 0.42)),
       P.highlightFiber, 1.0, fiberOp * 0.7,
     );
     return [
@@ -1062,61 +1384,429 @@ function targetMuscleOverlay(id: string, frame: PoseFrame, amount: number, P: Pa
 
   switch (id) {
     case "doorway_chest_stretch":
-      out.push(...band(add(j.shL, { x: 4, y: 12 }), add(j.shL, { x: 14, y: 3 }), 5.2, 3.6, 1.8));
+      // Pectoralis major fan + anterior deltoid stretch
+      out.push(...band(add(j.shL, { x: 8.5, y: 15.5 }), add(j.shL, { x: 1.5, y: 1.5 }), 5.2, 3.8, 1.6));
+      out.push(...band(add(j.shL, { x: 1.0, y: 1.0 }), lerpPt(j.shL, j.elL, 0.45), 3.8, 3.0, 1.0));
       break;
     case "half_kneeling_hip_flexor":
-      out.push(...band(add(j.hipR, { x: 5, y: 4 }), lerpPt(j.hipR, j.knR, 0.72), 4.6, 3.8, 1.5));
+      // Kneeling-side iliopsoas / hip flexor crossing anterior pelvis into upper rectus femoris
+      out.push(...band(add(j.pelvis, { x: 3.5, y: -4.0 }), lerpPt(j.hipR, j.knR, 0.68), 4.6, 3.6, 1.5));
       break;
-    case "stomach_vacuum":
-      out.push(...band(add(lerpPt(j.pelvis, j.shL, 0.62), { x: 6, y: 0 }), add(lerpPt(j.pelvis, j.shL, 0.14), { x: 6, y: 0 }), 4.5, 4.2, 1.2));
+    case "stomach_vacuum": {
+      // Deep transverse abdominis (TVA) corset band hugging INSIDE the live drawn-in abdomen
+      const { frontNormal } = sideTorsoNormals(id, shMid, j.pelvis, 1);
+      const bellyOffset = Math.max(2.2, (frame.extras.belly ?? 10) * 0.42);
+      const topAb = add(lerpPt(j.pelvis, shMid, 0.62), mul(frontNormal, bellyOffset));
+      const botAb = add(lerpPt(j.pelvis, shMid, 0.16), mul(frontNormal, bellyOffset));
+      out.push(...band(topAb, botAb, 4.0, 3.8, 0.9));
       break;
-    case "dead_bug":
-      out.push(...band(add(lerpPt(j.shL, j.pelvis, 0.26), { x: 0, y: -5 }), add(lerpPt(j.shL, j.pelvis, 0.84), { x: 0, y: -5 }), 4.4, 4.4, 1.0));
+    }
+    case "dead_bug": {
+      // Deep core / rectus & transverse abdominis along anterior abdominal wall
+      const { frontNormal } = sideTorsoNormals(id, shMid, j.pelvis, 1);
+      const a = add(lerpPt(shMid, j.pelvis, 0.28), mul(frontNormal, 4.2));
+      const b = add(lerpPt(shMid, j.pelvis, 0.84), mul(frontNormal, 4.0));
+      out.push(...band(a, b, 4.0, 4.0, 0.9));
       break;
-    case "glute_bridge":
-      out.push(...band(add(j.pelvis, { x: -3, y: 3 }), lerpPt(j.hipL, j.knL, 0.52), 6.2, 4.2, 2.0));
+    }
+    case "glute_bridge": {
+      // Gluteus maximus + posterior hamstring belly
+      const thighU = unit(sub(j.knL, j.hipL));
+      const postN = perp(thighU).y > 0 ? perp(thighU) : mul(perp(thighU), -1);
+      const gluteA = add(j.pelvis, mul(postN, 4.8));
+      const gluteB = add(lerpPt(j.hipL, j.knL, 0.26), mul(postN, 4.0));
+      const hamB = add(lerpPt(j.hipL, j.knL, 0.72), mul(postN, 3.2));
+      out.push(...band(gluteA, gluteB, 5.8, 4.6, 1.8));
+      out.push(...band(gluteB, hamB, 4.2, 3.2, 1.2));
       break;
-    case "posterior_tilt_plank":
-      // Core + glute band + neutral spine alignment guide at peak tuck
-      out.push(...band(lerpPt(j.shL, j.pelvis, 0.35), lerpPt(j.pelvis, j.knL, 0.25), 5.0, 4.5, 1.2));
-      if (amount > 0.35) {
-        out.push(line(
-          { x: j.shL.x, y: j.shL.y - 11 },
-          { x: j.anL.x, y: j.anL.y - 8 },
-          P.guide, 1.5, (amount - 0.35) * 0.75, "4 4",
-        ));
-      }
+    }
+    case "posterior_tilt_plank": {
+      // Anterior abdominal wall (ventral) + gluteus maximus squeeze (dorsal)
+      const { frontNormal } = sideTorsoNormals(id, shMid, j.pelvis, 1);
+      const coreA = add(lerpPt(shMid, j.pelvis, 0.34), mul(frontNormal, 4.4));
+      const coreB = add(lerpPt(shMid, j.pelvis, 0.92), mul(frontNormal, 4.2));
+      const gluteA = sub(j.pelvis, mul(frontNormal, 4.6));
+      const gluteB = sub(lerpPt(j.pelvis, j.knL, 0.38), mul(frontNormal, 3.6));
+      out.push(...band(coreA, coreB, 4.0, 3.8, 1.0));
+      out.push(...band(gluteA, gluteB, 4.8, 3.6, 1.4));
       break;
+    }
     case "chin_tucks":
-      out.push(...band(add(j.neck, { x: 2, y: -5 }), add(j.shL, { x: 2, y: -2 }), 3.6, 3.6, 1.0));
+      // Deep cervical flexors (anterior neck) + suboccipital elongation (upper nape)
+      out.push(...band(add(j.neck, { x: 2.5, y: -6.5 }), add(j.shL, { x: 3.0, y: -3.5 }), 3.0, 3.0, 0.8));
+      out.push(...band(add(j.head, { x: -8.5, y: 5.5 }), add(j.neck, { x: -4.2, y: 3.0 }), 2.5, 2.4, 0.7));
       break;
     case "wall_angels":
     case "band_pull_apart":
-      out.push(...band(add(j.shL, { x: 8, y: 2 }), add(j.shL, { x: 17, y: 15 }), 4.6, 3.4, 1.2));
-      out.push(...band(add(j.shR, { x: -8, y: 2 }), add(j.shR, { x: -17, y: 15 }), 4.6, 3.4, 1.2));
+      // Upper-back mid/lower trapezius + posterior deltoid / scapular stabilizers
+      out.push(...band(add(j.shL, { x: -2.0, y: -2.5 }), add(j.shL, { x: 11.5, y: 5.5 }), 4.0, 3.4, 1.1));
+      out.push(...band(add(j.shR, { x: 2.0, y: -2.5 }), add(j.shR, { x: -11.5, y: 5.5 }), 4.0, 3.4, 1.1));
       break;
     case "lateral_raise":
-      out.push(...band(add(j.shL, { x: -2, y: -2 }), lerpPt(j.shL, j.elL, 0.44), 5.0, 3.8, 1.4));
-      out.push(...band(add(j.shR, { x: 2, y: -2 }), lerpPt(j.shR, j.elR, 0.44), 5.0, 3.8, 1.4));
+      // Bilateral lateral deltoid caps
+      out.push(...band(add(j.shL, { x: -1.5, y: -2.5 }), lerpPt(j.shL, j.elL, 0.44), 5.0, 3.8, 1.5));
+      out.push(...band(add(j.shR, { x: 1.5, y: -2.5 }), lerpPt(j.shR, j.elR, 0.44), 5.0, 3.8, 1.5));
       break;
     case "one_arm_row":
-      out.push(...band(add(j.shL, { x: 10, y: 0 }), add(j.pelvis, { x: -6, y: -2 }), 5.4, 4.2, 1.8));
+      // Latissimus dorsi sweep + mid-back rhomboid/posterior deltoid
+      out.push(...band(add(j.shL, { x: 7.0, y: -1.5 }), add(j.pelvis, { x: -6.0, y: -3.0 }), 5.4, 4.0, 1.8));
       break;
-    case "romanian_deadlift":
-      out.push(...band(add(j.hipL, { x: -5, y: 4 }), add(lerpPt(j.hipL, j.knL, 0.78), { x: -5, y: 0 }), 5.6, 3.8, 1.8));
+    case "romanian_deadlift": {
+      // Posterior chain: gluteus maximus + biceps femoris / hamstrings
+      const thighU = unit(sub(j.knL, j.hipL));
+      const postN = perp(thighU).x < 0 ? perp(thighU) : mul(perp(thighU), -1);
+      const gluteTop = add(lerpPt(j.pelvis, j.shL, 0.10), mul(postN, 6.2));
+      const hipPost = add(j.hipL, mul(postN, 5.4));
+      const hamBot = add(lerpPt(j.hipL, j.knL, 0.80), mul(postN, 3.8));
+      out.push(...band(gluteTop, hipPost, 5.4, 5.0, 1.6));
+      out.push(...band(hipPost, hamBot, 5.2, 3.6, 1.8));
       break;
-    case "reverse_lunge":
-      out.push(...band(add(j.hipL, { x: 2, y: -2 }), lerpPt(j.hipL, j.knL, 0.80), 5.6, 4.0, 1.8));
+    }
+    case "reverse_lunge": {
+      // Front-leg quadriceps + gluteus maximus drive
+      const thighU = unit(sub(j.knL, j.hipL));
+      const antN = perp(thighU).y < 0 || perp(thighU).x > 0 ? perp(thighU) : mul(perp(thighU), -1);
+      const quadA = add(lerpPt(j.hipL, j.knL, 0.16), mul(antN, 2.6));
+      const quadB = add(lerpPt(j.hipL, j.knL, 0.82), mul(antN, 2.2));
+      const gluteA = add(j.pelvis, { x: -5.5, y: -1.0 });
+      const gluteB = add(j.hipL, { x: 2.5, y: 4.5 });
+      out.push(...band(gluteA, gluteB, 5.0, 4.4, 1.4));
+      out.push(...band(quadA, quadB, 5.0, 3.8, 1.6));
       break;
+    }
     default:
       break;
   }
   return out;
 }
 
+/**
+ * Instant-Comprehension Coaching Cues ("ดูแล้วเข้าใจทันที"):
+ * Crisp, minimalist geometric right-angle markers, alignment plumb/spine lines,
+ * lumbar/wall contact seals, and ghost reference contours.
+ */
+function coachingCues(id: string, frame: PoseFrame, amount: number, P: Palette): Prim[] {
+  const out: Prim[] = [];
+  const j = frame.joints;
+  const shMid = mid(j.shL, j.shR);
+
+  switch (id) {
+    case "doorway_chest_stretch": {
+      // 90° elbow at shoulder level + forearm-to-jamb pressure contact seal
+      out.push(...rightAngleMarker(j.elL, j.shL, j.wrL, 7.5, P, 0.78));
+      out.push(line({ x: j.shL.x - 10, y: j.shL.y }, { x: j.elL.x, y: j.elL.y }, P.guide, 1.15, 0.35, "3 3"));
+      const sealTop = Math.min(j.wrL.y - 8, j.elL.y - 18);
+      const sealBot = j.elL.y + 3;
+      out.push({
+        k: "rect",
+        x: JAMB_X - 1.4,
+        y: f1(sealTop),
+        w: 2.8,
+        h: f1(Math.max(12, sealBot - sealTop)),
+        rx: 1.4,
+        fill: P.guide,
+        opacity: 0.45 + amount * 0.3,
+      });
+      break;
+    }
+
+    case "half_kneeling_hip_flexor": {
+      // 90° front knee + 90° rear knee + upright spine plumb line + posterior pelvic tuck arc
+      out.push(...rightAngleMarker(j.knL, j.hipL, j.anL, 8.0, P, 0.78));
+      out.push(...rightAngleMarker(j.knR, j.hipR, j.anR, 8.0, P, 0.72));
+      out.push(line({ x: j.pelvis.x, y: j.head.y - 18 }, { x: j.pelvis.x, y: j.pelvis.y + 10 }, P.guide, 1.25, 0.32, "3 4"));
+      // Posterior pelvic tilt (PPT) curved cue: zip pubic bone up toward navel ("ดึงซิปขึ้นหาสะดือ")
+      const p = j.pelvis;
+      out.push(...guideArcArrow(
+        { x: p.x + 4, y: p.y + 13 },
+        { x: p.x + 17, y: p.y + 8 },
+        { x: p.x + 14, y: p.y - 7 },
+        P,
+        0.52 + amount * 0.40,
+      ));
+      break;
+    }
+
+    case "stomach_vacuum": {
+      // Upright posture plumb line + dashed ghost contour of the relaxed outer abdomen
+      out.push(line({ x: j.pelvis.x - 10, y: j.shL.y - 6 }, { x: j.pelvis.x - 10, y: j.pelvis.y + 6 }, P.guide, 1.2, 0.28, "3 4"));
+      if (amount > 0.10) {
+        const startBelly = POSES.stomach_vacuum?.extrasStart?.belly ?? 17;
+        const { spine, frontNormal } = sideTorsoNormals(id, shMid, j.pelvis, 1);
+        const collarFront = add(shMid, add(mul(spine, 4.2), mul(frontNormal, 7.5)));
+        const upperChest = add(lerpPt(j.pelvis, shMid, 0.78), mul(frontNormal, 11.4));
+        const ghostDepth = 1.5 + startBelly * 0.65;
+        const curDepth = 1.5 + (frame.extras.belly ?? 10) * 0.65;
+        const ghostWaist = add(lerpPt(j.pelvis, shMid, 0.36), mul(frontNormal, ghostDepth));
+        const curWaist = add(lerpPt(j.pelvis, shMid, 0.36), mul(frontNormal, curDepth));
+        const hemCenter = add(j.pelvis, mul(spine, 6.5));
+        const ghostHem = add(hemCenter, mul(frontNormal, Math.max(7.2, ghostDepth + 1.2)));
+        const curHem = add(hemCenter, mul(frontNormal, Math.max(7.2, curDepth + 1.2)));
+
+        const zoneD = [
+          `M ${f1(collarFront.x)} ${f1(collarFront.y)}`,
+          `C ${f1(upperChest.x)} ${f1(upperChest.y)} ${f1(ghostWaist.x)} ${f1(ghostWaist.y)} ${f1(ghostHem.x)} ${f1(ghostHem.y)}`,
+          `L ${f1(curHem.x)} ${f1(curHem.y)}`,
+          `C ${f1(curWaist.x)} ${f1(curWaist.y)} ${f1(upperChest.x)} ${f1(upperChest.y)} ${f1(collarFront.x)} ${f1(collarFront.y)}`,
+          "Z",
+        ].join(" ");
+        const ghostCurveD = `M ${f1(collarFront.x)} ${f1(collarFront.y)} C ${f1(upperChest.x)} ${f1(upperChest.y)} ${f1(ghostWaist.x)} ${f1(ghostWaist.y)} ${f1(ghostHem.x)} ${f1(ghostHem.y)}`;
+        const op = Math.min(0.88, 0.22 + amount * 0.66);
+        out.push({ k: "path", d: zoneD, fill: P.guideSoft, opacity: op * 0.85, join: "round" });
+        out.push({ k: "path", d: ghostCurveD, fill: "none", stroke: P.guide, w: 1.55, opacity: op, dash: "3.5 3", join: "round" });
+      }
+      break;
+    }
+
+    case "dead_bug": {
+      // 90° tabletop knee & hip markers on stationary tabletop leg + lumbar-pressed-to-mat seal
+      out.push(...rightAngleMarker(j.knL, j.hipL, j.anL, 8.0, P, 0.80));
+      out.push(...rightAngleMarker(j.hipL, j.shL, j.knL, 8.0, P, 0.72));
+      const sealX1 = Math.min(j.shL.x, j.pelvis.x) + 12;
+      const sealX2 = Math.max(j.shL.x, j.pelvis.x) - 8;
+      out.push({
+        k: "rect",
+        x: f1(sealX1),
+        y: MAT_TOP - 2.4,
+        w: f1(Math.max(22, sealX2 - sealX1)),
+        h: 3.4,
+        rx: 1.7,
+        fill: P.guide,
+        opacity: 0.72,
+      });
+      // Two crisp downward lumbar-press chevrons onto mat
+      for (const cx of [(sealX1 + sealX2) / 2 - 7, (sealX1 + sealX2) / 2 + 7]) {
+        out.push({
+          k: "path",
+          d: `M ${f1(cx - 2.6)} ${f1(MAT_TOP - 6.6)} L ${f1(cx)} ${f1(MAT_TOP - 3.4)} L ${f1(cx + 2.6)} ${f1(MAT_TOP - 6.6)}`,
+          fill: "none",
+          stroke: P.guide,
+          w: 1.4,
+          opacity: 0.75,
+          join: "round",
+        });
+      }
+      break;
+    }
+
+    case "glute_bridge": {
+      // Straight diagonal shoulder–hip–knee alignment guide at peak bridge + heel-drive marker
+      if (amount > 0.25) {
+        const op = Math.min(0.88, (amount - 0.25) * 1.15);
+        out.push(line(j.shL, j.knL, P.guide, 1.65, op, "4 3.5"));
+        for (const pt of [j.shL, j.hipL, j.knL]) {
+          out.push({ k: "circle", cx: f1(pt.x), cy: f1(pt.y), r: 2.6, fill: P.sole, stroke: P.guide, sw: 1.3, opacity: op });
+        }
+      }
+      // Heel-drive ground contact bar under planted heel
+      out.push({
+        k: "rect",
+        x: f1(j.anL.x - 6.5),
+        y: MAT_TOP - 2.0,
+        w: 11,
+        h: 2.8,
+        rx: 1.4,
+        fill: P.guide,
+        opacity: 0.42 + amount * 0.4,
+      });
+      break;
+    }
+
+    case "posterior_tilt_plank": {
+      // 90° elbow-under-shoulder plumb + straight shoulder–pelvis–ankle dorsal alignment line
+      out.push(...rightAngleMarker(j.elL, j.shL, j.wrL, 7.2, P, 0.76));
+      out.push(line(j.shL, j.elL, P.guide, 1.2, 0.38, "2.5 3"));
+      if (amount > 0.22) {
+        const op = Math.min(0.86, (amount - 0.22) * 1.1);
+        out.push(line(
+          { x: j.shL.x, y: j.shL.y - 11.5 },
+          { x: j.anL.x, y: j.anL.y - 9.5 },
+          P.guide, 1.6, op, "4 3.5",
+        ));
+      }
+      break;
+    }
+
+    case "chin_tucks": {
+      // Vertical occiput/cervical alignment line + horizontal eye-level gaze guide + forward-head ghost profile
+      const endHead = POSES.chin_tucks?.end.head ?? j.head;
+      const wallAlignX = endHead.x - 11.5;
+      out.push(line({ x: wallAlignX, y: 18 }, { x: wallAlignX, y: 98 }, P.guide, 1.35, 0.45, "3.5 3.5"));
+      // Horizontal eye-level gaze line ("สายตาขนานพื้น ห้ามก้ม/เงย")
+      const { up, face } = sideHeadBasis(id, j.head, j.neck, 1);
+      const eyePt = add(j.head, add(mul(face, 11.0), mul(up, 1.6)));
+      out.push(line(eyePt, { x: eyePt.x + 26, y: eyePt.y }, P.guide, 1.15, 0.40, "2.5 3"));
+
+      if (amount > 0.16 && POSES.chin_tucks) {
+        const sH = POSES.chin_tucks.start.head;
+        const sN = POSES.chin_tucks.start.neck;
+        const sBasis = sideHeadBasis(id, sH, sN, 1);
+        const sPt = (fAmt: number, uAmt: number): Pt =>
+          add(sH, add(mul(sBasis.face, fAmt), mul(sBasis.up, uAmt)));
+        const ghostProfileD = [
+          `M ${f1(sPt(1.0, 13.4).x)} ${f1(sPt(1.0, 13.4).y)}`,
+          `C ${f1(sPt(6.5, 13.0).x)} ${f1(sPt(6.5, 13.0).y)} ${f1(sPt(9.6, 10.6).x)} ${f1(sPt(9.6, 10.6).y)} ${f1(sPt(8.8, 8.6).x)} ${f1(sPt(8.8, 8.6).y)}`,
+          `L ${f1(sPt(9.9, 3.6).x)} ${f1(sPt(9.9, 3.6).y)}`,
+          `Q ${f1(sPt(11.6, 1.4).x)} ${f1(sPt(11.6, 1.4).y)} ${f1(sPt(12.2, -0.4).x)} ${f1(sPt(12.2, -0.4).y)}`,
+          `Q ${f1(sPt(10.8, -2.5).x)} ${f1(sPt(10.8, -2.5).y)} ${f1(sPt(9.6, -6.0).x)} ${f1(sPt(9.6, -6.0).y)}`,
+          `Q ${f1(sPt(9.8, -8.2).x)} ${f1(sPt(9.8, -8.2).y)} ${f1(sPt(8.6, -9.8).x)} ${f1(sPt(8.6, -9.8).y)}`,
+          `Q ${f1(sPt(3.5, -10.6).x)} ${f1(sPt(3.5, -10.6).y)} ${f1(sPt(-1.0, -9.8).x)} ${f1(sPt(-1.0, -9.8).y)}`,
+        ].join(" ");
+        out.push({
+          k: "path",
+          d: ghostProfileD,
+          fill: "none",
+          stroke: P.guide,
+          w: 1.45,
+          opacity: Math.min(0.75, 0.18 + amount * 0.56),
+          dash: "3 3",
+          join: "round",
+        });
+      }
+      break;
+    }
+
+    case "wall_angels":
+      break;
+
+    case "lateral_raise": {
+      // Horizontal shoulder-level ceiling guide ("ยกสูงไม่เกินระดับหัวไหล่")
+      const limitY = j.shL.y - 2.0;
+      const op = 0.28 + amount * 0.52;
+      out.push(line({ x: 74, y: limitY }, { x: j.shL.x - 10, y: limitY }, P.guide, 1.35, op, "3.5 3.5"));
+      out.push(line({ x: j.shR.x + 10, y: limitY }, { x: 246, y: limitY }, P.guide, 1.35, op, "3.5 3.5"));
+      break;
+    }
+
+    case "band_pull_apart": {
+      // Chest-level horizontal pull plane + depressed-shoulder anti-shrug ticks
+      const planeY = j.shL.y + 3.5;
+      out.push(line({ x: 76, y: planeY }, { x: 244, y: planeY }, P.guide, 1.2, 0.28 + amount * 0.3, "3 4"));
+      break;
+    }
+
+    case "one_arm_row": {
+      // Flat-spine alignment guide + diagonal J-curve row trajectory toward hip
+      const { frontNormal } = sideTorsoNormals(id, shMid, j.pelvis, -1);
+      const backA = sub(j.shL, mul(frontNormal, 12.5));
+      const backB = sub(j.pelvis, mul(frontNormal, 13.0));
+      out.push(line(backA, backB, P.guide, 1.45, 0.62, "4 3.5"));
+      if (POSES.one_arm_row) {
+        const sW = POSES.one_arm_row.start.wrL;
+        const eW = POSES.one_arm_row.end.wrL;
+        const jTrack = `M ${f1(sW.x)} ${f1(sW.y)} Q ${f1(eW.x - 6)} ${f1(sW.y - 4)} ${f1(eW.x)} ${f1(eW.y)}`;
+        out.push({ k: "path", d: jTrack, fill: "none", stroke: P.guide, w: 1.4, opacity: 0.45, dash: "3 3", join: "round" });
+      }
+      break;
+    }
+
+    case "romanian_deadlift": {
+      // Crisp straight-spine alignment guide + vertical shin reference + starting hip plumb reference
+      // (instantly distinguishing RDL pure hip-hinge from a knee-forward squat!)
+      const startPelvisX = POSES.romanian_deadlift?.start.pelvis.x ?? 154;
+      if (amount > 0.16) {
+        const op = Math.min(0.84, 0.2 + amount * 0.65);
+        const { frontNormal } = sideTorsoNormals(id, shMid, j.pelvis, 1);
+        const spineA = sub(j.pelvis, mul(frontNormal, 13.0));
+        const spineB = sub(j.neck, mul(frontNormal, 11.5));
+        out.push(line(spineA, spineB, P.guide, 1.6, op, "4 3.5"));
+        // Ghost vertical plumb at starting hip X showing backward hip displacement
+        out.push(line(
+          { x: startPelvisX, y: j.pelvis.y - 16 },
+          { x: startPelvisX, y: j.pelvis.y + 16 },
+          P.guide, 1.25, op * 0.65, "2.5 3",
+        ));
+      }
+      // Vertical shin guide right alongside anterior shin
+      const shinX = j.anL.x + 8.5;
+      out.push(line(
+        { x: shinX, y: j.knL.y + 2 },
+        { x: shinX, y: GROUND_Y - 3 },
+        P.guide, 1.55, 0.45 + amount * 0.38, "3 2.5",
+      ));
+      break;
+    }
+
+    case "reverse_lunge": {
+      // Vertical upright torso guide + 90° front & rear knee markers at lunge depth
+      out.push(line({ x: j.pelvis.x, y: j.head.y - 18 }, { x: j.pelvis.x, y: j.pelvis.y + 8 }, P.guide, 1.3, 0.34, "3 4"));
+      if (amount > 0.32) {
+        const op = Math.min(0.84, (amount - 0.32) * 1.2);
+        out.push(...rightAngleMarker(j.knL, j.hipL, j.anL, 8.0, P, op));
+        out.push(...rightAngleMarker(j.knR, j.hipR, j.anR, 7.5, P, op * 0.92));
+        // Front-heel weight drive bar
+        out.push({
+          k: "rect",
+          x: f1(j.anL.x - 6.5),
+          y: GROUND_Y - 2.4,
+          w: 11.5,
+          h: 2.6,
+          rx: 1.3,
+          fill: P.guide,
+          opacity: op * 0.85,
+        });
+      }
+      break;
+    }
+
+    case WALK_ID: {
+      // Tall posture-lock plumb line + crown elongation chevron + ~90° elbow swing marker
+      const plumbX = j.pelvis.x + 1.5;
+      out.push(line({ x: plumbX, y: 14 }, { x: plumbX, y: 196 }, P.guide, 1.35, 0.30, "4 5"));
+      const crownY = j.head.y - 19;
+      out.push({
+        k: "path",
+        d: `M ${f1(j.head.x - 3.6)} ${f1(crownY + 4.2)} L ${f1(j.head.x)} ${f1(crownY)} L ${f1(j.head.x + 3.6)} ${f1(crownY + 4.2)}`,
+        fill: "none",
+        stroke: P.guide,
+        w: 1.6,
+        opacity: 0.62,
+        join: "round",
+      });
+      out.push(...rightAngleMarker(j.elL, j.shL, j.wrL, 6.5, P, 0.55));
+      break;
+    }
+
+    default:
+      break;
+  }
+  return out;
+}
+
+/** Background coaching tracks drawn on props behind the athlete (e.g. Wall Angels W -> Y wall tracks). */
+function backgroundCoachingTracks(id: string, amount: number, P: Palette): Prim[] {
+  if (id !== "wall_angels" || !POSES.wall_angels) return [];
+  const s = POSES.wall_angels.start;
+  const e = POSES.wall_angels.end;
+  const out: Prim[] = [];
+  // Subtle W-position and Y-position guide tracks etched onto the wall behind the arms
+  const trackL = `M ${f1(s.wrL.x)} ${f1(s.wrL.y)} Q ${f1(s.wrL.x - 6)} ${f1((s.wrL.y + e.wrL.y) / 2)} ${f1(e.wrL.x)} ${f1(e.wrL.y)}`;
+  const trackR = `M ${f1(s.wrR.x)} ${f1(s.wrR.y)} Q ${f1(s.wrR.x + 6)} ${f1((s.wrR.y + e.wrR.y) / 2)} ${f1(e.wrR.x)} ${f1(e.wrR.y)}`;
+  out.push(
+    { k: "path", d: trackL, fill: "none", stroke: P.guide, w: 1.5, opacity: 0.36, dash: "3.5 3.5", join: "round" },
+    { k: "path", d: trackR, fill: "none", stroke: P.guide, w: 1.5, opacity: 0.36, dash: "3.5 3.5", join: "round" },
+    // Ghost W / Y target arm lines on wall
+    line(s.shL, s.elL, P.guide, 1.3, 0.22 * amount, "2.5 3"),
+    line(s.elL, s.wrL, P.guide, 1.3, 0.22 * amount, "2.5 3"),
+    line(s.shR, s.elR, P.guide, 1.3, 0.22 * amount, "2.5 3"),
+    line(s.elR, s.wrR, P.guide, 1.3, 0.22 * amount, "2.5 3"),
+    line(e.shL, e.elL, P.guide, 1.3, 0.22 * (1 - amount), "2.5 3"),
+    line(e.elL, e.wrL, P.guide, 1.3, 0.22 * (1 - amount), "2.5 3"),
+    line(e.shR, e.elR, P.guide, 1.3, 0.22 * (1 - amount), "2.5 3"),
+    line(e.elR, e.wrR, P.guide, 1.3, 0.22 * (1 - amount), "2.5 3"),
+    // Subtle wall-contact anchor dots at W and Y wrist targets on the wall behind the hands
+    { k: "circle", cx: f1(s.wrL.x), cy: f1(s.wrL.y), r: 3.0, fill: P.guideSoft, stroke: P.guide, sw: 1.1, opacity: 0.45 },
+    { k: "circle", cx: f1(s.wrR.x), cy: f1(s.wrR.y), r: 3.0, fill: P.guideSoft, stroke: P.guide, sw: 1.1, opacity: 0.45 },
+    { k: "circle", cx: f1(e.wrL.x), cy: f1(e.wrL.y), r: 3.0, fill: P.guideSoft, stroke: P.guide, sw: 1.1, opacity: 0.45 },
+    { k: "circle", cx: f1(e.wrR.x), cy: f1(e.wrR.y), r: 3.0, fill: P.guideSoft, stroke: P.guide, sw: 1.1, opacity: 0.45 },
+  );
+  return out;
+}
+
 function handStyleFor(id: string, isNear: boolean): HandStyle {
+  if (id === "doorway_chest_stretch") return "jamb_press";
   if (id === "lateral_raise" || id === "band_pull_apart" || id === "romanian_deadlift") return "grip";
-  if (id === "one_arm_row") return isNear ? "grip" : "flat_mat";
+  if (id === "one_arm_row") return isNear ? "grip" : "flat_bench";
   if (id === "chin_tucks") return isNear ? "point" : "open";
   if (id === "glute_bridge" || id === "posterior_tilt_plank") return "flat_mat";
   return "open";
@@ -1130,13 +1820,12 @@ function figure(id: string, frame: PoseFrame, amount: number, P: Palette): Prim[
   const out: Prim[] = [groundShadow(id, j, P)];
 
   if (view === "front") {
-    // Symmetric front view: legs under shorts -> torso -> head -> arms -> equipment
-    out.push(...drawAnatomicalLeg(j.hipR, j.knR, j.anR, j.toeR, P.skin, P.shorts, P.shoe, P, "front", facing, true, -1));
-    out.push(...drawAnatomicalLeg(j.hipL, j.knL, j.anL, j.toeL, P.skin, P.shorts, P.shoe, P, "front", facing, true, 1));
+    out.push(...drawAnatomicalLeg(id, j.hipR, j.knR, j.anR, j.toeR, P.skin, P.shorts, P.shoe, P, "front", facing, true, -1));
+    out.push(...drawAnatomicalLeg(id, j.hipL, j.knL, j.anL, j.toeL, P.skin, P.shorts, P.shoe, P, "front", facing, true, 1));
     out.push(...sculptedTorso(id, j, view, facing, frame.extras, P));
     out.push(...sculptedHead(id, j.head, j.neck, view, facing, P));
-    out.push(...drawAnatomicalArm(j.shR, j.elR, j.wrR, P.skin, P.shirt, P, handStyleFor(id, true), facing, true));
-    out.push(...drawAnatomicalArm(j.shL, j.elL, j.wrL, P.skin, P.shirt, P, handStyleFor(id, true), facing, true));
+    out.push(...drawAnatomicalArm(j.shR, j.elR, j.wrR, P.skin, P.shirt, P, handStyleFor(id, true), facing, true, "front"));
+    out.push(...drawAnatomicalArm(j.shL, j.elL, j.wrL, P.skin, P.shirt, P, handStyleFor(id, true), facing, true, "front"));
 
     if (id === "lateral_raise") {
       const angR = Math.atan2(j.wrR.y - j.elR.y, j.wrR.x - j.elR.x);
@@ -1148,25 +1837,36 @@ function figure(id: string, frame: PoseFrame, amount: number, P: Palette): Prim[
         ...sculptedHand(j.elL, j.wrL, P.skin, P, "grip", facing),
       );
     } else if (id === "band_pull_apart") {
-      const sag = (1 - amount) * 10;
+      // Taut chest-level flat resistance band with outer grip tails + forward-facing fists on top
+      const sag = (1 - amount) * 2.2;
       const ctrl = { x: (j.wrL.x + j.wrR.x) / 2, y: Math.max(j.wrL.y, j.wrR.y) + sag };
       const bandD = `M ${f1(j.wrL.x)} ${f1(j.wrL.y)} Q ${f1(ctrl.x)} ${f1(ctrl.y)} ${f1(j.wrR.x)} ${f1(j.wrR.y)}`;
+      const tailL = `M ${f1(j.wrL.x - 7.5)} ${f1(j.wrL.y + 3.2)} Q ${f1(j.wrL.x - 4.0)} ${f1(j.wrL.y + 1.0)} ${f1(j.wrL.x)} ${f1(j.wrL.y)}`;
+      const tailR = `M ${f1(j.wrR.x)} ${f1(j.wrR.y)} Q ${f1(j.wrR.x + 4.0)} ${f1(j.wrR.y + 1.0)} ${f1(j.wrR.x + 7.5)} ${f1(j.wrR.y + 3.2)}`;
+      const fistStyle: HandStyle = len(sub(j.wrL, j.shL)) < 30 ? "grip_front" : "grip";
       out.push(
-        { k: "path", d: bandD, fill: "none", stroke: P.band, w: 6.0, join: "round" },
-        { k: "path", d: bandD, fill: "none", stroke: P.bandHi, w: 1.8, join: "round", opacity: 0.72 },
-        ...sculptedHand(j.elR, j.wrR, P.skin, P, "grip", facing),
-        ...sculptedHand(j.elL, j.wrL, P.skin, P, "grip", facing),
+        { k: "path", d: tailL, fill: "none", stroke: P.band, w: 4.2, join: "round", opacity: 0.88 },
+        { k: "path", d: tailR, fill: "none", stroke: P.band, w: 4.2, join: "round", opacity: 0.88 },
+        { k: "path", d: bandD, fill: "none", stroke: P.band, w: 5.4, join: "round" },
+        { k: "path", d: bandD, fill: "none", stroke: P.bandHi, w: 1.6, join: "round", opacity: 0.76 },
+        ...sculptedHand(j.elR, j.wrR, P.skin, P, fistStyle, facing),
+        ...sculptedHand(j.elL, j.wrL, P.skin, P, fistStyle, facing),
       );
     }
     return out;
   }
 
   // Side view Layer 1: far side limbs (richer shaded depth separation)
-  out.push(...drawAnatomicalLeg(j.hipR, j.knR, j.anR, j.toeR, P.skinFar, P.shortsFar, P.shoeFar, P, "side", facing, false, -1));
-  out.push(...drawAnatomicalArm(j.shR, j.elR, j.wrR, P.skinFar, P.shirtFar, P, handStyleFor(id, false), facing, false));
+  out.push(...drawAnatomicalLeg(id, j.hipR, j.knR, j.anR, j.toeR, P.skinFar, P.shortsFar, P.shoeFar, P, "side", facing, false, -1));
+  out.push(...drawAnatomicalArm(j.shR, j.elR, j.wrR, P.skinFar, P.shirtFar, P, handStyleFor(id, false), facing, false, "side"));
 
   if (id === "romanian_deadlift") {
     out.push(...dumbbell(j.wrR, 0, P));
+  }
+
+  // For glute_bridge, keep resting mat forearm behind/under the elevated hip-glute silhouette
+  if (id === "glute_bridge") {
+    out.push(...drawAnatomicalArm(j.shL, j.elL, j.wrL, P.skin, P.shirt, P, handStyleFor(id, true), facing, true, "side"));
   }
 
   // Layer 2: sculpted torso + neck + shorts
@@ -1176,14 +1876,19 @@ function figure(id: string, frame: PoseFrame, amount: number, P: Palette): Prim[
   out.push(...sculptedHead(id, j.head, j.neck, view, facing, P));
 
   // Layer 4: near side limbs (foreground)
-  out.push(...drawAnatomicalLeg(j.hipL, j.knL, j.anL, j.toeL, P.skin, P.shorts, P.shoe, P, "side", facing, true, 1));
-  out.push(...drawAnatomicalArm(j.shL, j.elL, j.wrL, P.skin, P.shirt, P, handStyleFor(id, true), facing, true));
+  out.push(...drawAnatomicalLeg(id, j.hipL, j.knL, j.anL, j.toeL, P.skin, P.shorts, P.shoe, P, "side", facing, true, 1));
+  if (id !== "glute_bridge") {
+    out.push(...drawAnatomicalArm(j.shL, j.elL, j.wrL, P.skin, P.shirt, P, handStyleFor(id, true), facing, true, "side"));
+  }
 
   // Layer 5: foreground handheld equipment + curled gripping fingers on top
   if (id === "romanian_deadlift") {
     out.push(...dumbbell(j.wrL, 0, P), ...sculptedHand(j.elL, j.wrL, P.skin, P, "grip", facing));
   } else if (id === "one_arm_row") {
     out.push(...dumbbell(j.wrL, 0.14, P), ...sculptedHand(j.elL, j.wrL, P.skin, P, "grip", facing));
+  } else if (id === "doorway_chest_stretch") {
+    // Foreground doorway jamb edge crisp trim overlapping palm contact slightly for 3D depth
+    out.push(line({ x: JAMB_X, y: 22 }, { x: JAMB_X, y: GROUND_Y }, P.propDark, 1.3, 0.55));
   }
 
   return out;
@@ -1199,17 +1904,17 @@ export function buildScene(id: string, amount: number, opts?: SceneOptions): Pri
   const def = id === WALK_ID ? null : POSES[id];
 
   const out: Prim[] = [
-    // Studio backdrop gradient + soft radial key-light halo + floor plane
     { k: "rect", x: 0, y: 0, w: 320, h: 240, rx: 0, fill: "url(#pc_bg)" },
     { k: "circle", cx: 160, cy: 110, r: 102, fill: "url(#pc_halo)" },
     { k: "rect", x: 0, y: GROUND_Y, w: 320, h: 28, rx: 0, fill: P.floor },
     line({ x: 0, y: GROUND_Y }, { x: 320, y: GROUND_Y }, P.floorLine, 1.4),
     ...props(id, frame, P),
+    ...backgroundCoachingTracks(id, amount, P),
     ...figure(id, frame, amount, P),
     ...targetMuscleOverlay(id, frame, amount, P),
+    ...coachingCues(id, frame, amount, P),
   ];
 
-  // Sleek curved dashed motion arrows
   if (def) {
     for (const a of def.arrows) {
       out.push(...motionArrow(a.from, a.to, a.fadeIn ? 0.35 + amount * 0.65 : 1, P, a.ctrl));

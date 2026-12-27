@@ -1,20 +1,50 @@
 // Renders a contact sheet (start / mid / end pose for every exercise +
 // walking) from the SAME pure pose/scene data the app uses, then screenshots
-// it with headless Chrome/Edge. Cross-platform (Windows & Linux). Usage:
-//   node --experimental-strip-types scripts/contact-sheet.mjs [out.png] [--dark]
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+// it with headless Chrome/Edge. Cross-platform (Windows & Linux) and
+// concurrency-safe (per-output/per-PID temp HTML cleaned up after render).
+// Usage:
+//   node --experimental-strip-types scripts/contact-sheet.mjs [out.png] [--dark] [--category=<cat>] [--only=<id1,id2>] [--scale=<1..4>]
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXERCISES } from "../src/data.ts";
 import { POSES, WALK_ID, phaseAt } from "../src/figure/poses.ts";
 import { buildScene, buildSceneDefs } from "../src/figure/scene.ts";
 
 const rawArgs = process.argv.slice(2);
-const dark = rawArgs.includes("--dark");
-const positional = rawArgs.filter((a) => !a.startsWith("--"));
-const outPng = resolve(positional[0] ?? join(tmpdir(), dark ? "posturecoach-svg-dark.png" : "posturecoach-svg-contact-sheet.png"));
+let dark = false;
+let category = null;
+let onlyIds = null;
+let scale = 1;
+const positional = [];
+
+for (let i = 0; i < rawArgs.length; i++) {
+  const arg = rawArgs[i];
+  if (arg === "--dark") {
+    dark = true;
+  } else if (arg.startsWith("--category=")) {
+    category = arg.slice("--category=".length).trim();
+  } else if (arg === "--category" && i + 1 < rawArgs.length) {
+    category = rawArgs[++i].trim();
+  } else if (arg.startsWith("--only=")) {
+    onlyIds = arg.slice("--only=".length).split(",").map((s) => s.trim()).filter(Boolean);
+  } else if (arg === "--only" && i + 1 < rawArgs.length) {
+    onlyIds = rawArgs[++i].split(",").map((s) => s.trim()).filter(Boolean);
+  } else if (arg.startsWith("--scale=")) {
+    scale = Math.max(1, Math.min(4, Number(arg.slice("--scale=".length)) || 1));
+  } else if (arg === "--scale" && i + 1 < rawArgs.length) {
+    scale = Math.max(1, Math.min(4, Number(rawArgs[++i]) || 1));
+  } else if (!arg.startsWith("--")) {
+    positional.push(arg);
+  }
+}
+
+const outPng = resolve(
+  positional[0] ?? join(tmpdir(), dark ? "posturecoach-svg-dark.png" : "posturecoach-svg-contact-sheet.png"),
+);
 
 const candidates = [
   process.env.CHROME_BIN,
@@ -70,8 +100,19 @@ function cell(id, title, amount, caption) {
   </figure>`;
 }
 
+const onlySet = onlyIds ? new Set(onlyIds) : null;
+const selectedExercises = EXERCISES.filter((ex) => {
+  if (onlySet && !onlySet.has(ex.id)) return false;
+  if (category && category !== "walk" && ex.category !== category) return false;
+  if (category === "walk") return false;
+  return true;
+});
+const includeWalk = onlySet
+  ? onlySet.has(WALK_ID)
+  : !category || category === "walk";
+
 const rows = [];
-for (const ex of EXERCISES) {
+for (const ex of selectedExercises) {
   const def = POSES[ex.id];
   rows.push(
     cell(ex.id, ex.nameEn, 0, `เริ่ม: ${def.labels[0]}`) +
@@ -79,15 +120,21 @@ for (const ex of EXERCISES) {
       cell(ex.id, ex.nameEn, 1, `ปลาย: ${def.labels[2]}`),
   );
 }
-rows.push(
-  cell(WALK_ID, "Brisk Walk Zone 2", 0, "ก้าวขาซ้าย") +
-    cell(WALK_ID, "Brisk Walk Zone 2", 0.25, "ผ่านกลาง") +
-    cell(WALK_ID, "Brisk Walk Zone 2", 0.5, "ก้าวขาขวา"),
-);
+if (includeWalk) {
+  rows.push(
+    cell(WALK_ID, "Brisk Walk Zone 2", 0, "ก้าวขาซ้าย") +
+      cell(WALK_ID, "Brisk Walk Zone 2", 0.25, "ผ่านกลาง") +
+      cell(WALK_ID, "Brisk Walk Zone 2", 0.5, "ก้าวขาขวา"),
+  );
+}
+if (rows.length === 0) {
+  throw new Error(`No exercises matched filter (category=${category ?? "all"}, only=${onlyIds?.join(",") ?? "all"})`);
+}
 
 const bg = dark ? "#0D1A15" : "#FFFFFF";
 const ink = dark ? "#EEF6F1" : "#142B22";
 const border = dark ? "#274438" : "#E4DDD0";
+const filterTag = onlyIds ? ` · ${onlyIds.join(", ")}` : category ? ` · ${category}` : "";
 const html = `<!doctype html><html lang="th"><head><meta charset="utf-8"/>
 <style>
   body{font-family:"Noto Sans Thai",sans-serif;background:${bg};margin:16px;color:${ink}}
@@ -96,21 +143,125 @@ const html = `<!doctype html><html lang="th"><head><meta charset="utf-8"/>
   figure{margin:0;border:1px solid ${border};border-radius:12px;overflow:hidden}
   figcaption{font-size:13px;padding:7px 10px;line-height:1.45}
 </style></head><body>
-<h1>PostureCoach — SVG ท่าออกกำลังกาย (${dark ? "Dark" : "Light"} · เริ่ม / กลาง / ปลาย)</h1>
+<h1>PostureCoach — SVG ท่าออกกำลังกาย (${dark ? "Dark" : "Light"}${filterTag} · เริ่ม / กลาง / ปลาย)</h1>
 <div class="grid">${rows.join("")}</div>
 </body></html>`;
 
-const htmlPath = join(tmpdir(), dark ? "posturecoach-svg-dark.html" : "posturecoach-svg-contact-sheet.html");
+const isFiltered = Boolean(category || onlyIds);
+const windowHeight = isFiltered ? Math.max(380, 108 + rows.length * 320) : 4560;
+
+// Derive unique temp HTML + atomic temp PNG from outPng + PID so concurrent renders never collide
+const outStem = basename(outPng, extname(outPng)).replace(/[^a-zA-Z0-9_-]/g, "_") || "sheet";
+const outHash = createHash("sha1").update(outPng).digest("hex").slice(0, 10);
+const runTag = `posturecoach-${outStem}-${outHash}-${process.pid}-${Date.now().toString(36)}`;
+const htmlPath = join(tmpdir(), `${runTag}.html`);
+const profileDir = join(tmpdir(), `${runTag}-profile`);
+const tmpPng = join(dirname(outPng), `.${outStem}-${process.pid}-${Date.now().toString(36)}.tmp.png`);
+
+const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND = Buffer.from([0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+
+function isCompletePng(filePath) {
+  if (!existsSync(filePath)) return false;
+  try {
+    const st = statSync(filePath);
+    if (st.size < 256) return false;
+    const buf = readFileSync(filePath);
+    return (
+      buf.length >= 256 &&
+      buf.subarray(0, 8).equals(PNG_HEAD) &&
+      buf.subarray(buf.length - 8).equals(PNG_IEND)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function killBrowserTree(proc) {
+  if (!proc.pid) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // already exited
+    }
+  } else {
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }
+}
+
 writeFileSync(htmlPath, html);
-mkdirSync(dirname(outPng), { recursive: true });
-execFileSync(chrome, [
-  "--headless=new",
-  "--no-sandbox",
-  "--disable-gpu",
-  "--hide-scrollbars",
-  "--force-device-scale-factor=1",
-  "--window-size=1040,4560",
-  `--screenshot=${outPng}`,
-  pathToFileURL(htmlPath).href,
-]);
-console.log(`contact sheet: ${outPng} (phase check move amount=${phaseAt(0.33).amount.toFixed(3)})`);
+try {
+  mkdirSync(dirname(outPng), { recursive: true });
+  mkdirSync(profileDir, { recursive: true });
+
+  await new Promise((resolveRun, rejectRun) => {
+    const proc = spawn(chrome, [
+      "--headless=new",
+      `--user-data-dir=${profileDir}`,
+      "--no-proxy-server",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-sync",
+      "--disable-crash-reporter",
+      "--no-sandbox",
+      "--disable-gpu",
+      "--hide-scrollbars",
+      `--force-device-scale-factor=${scale}`,
+      `--window-size=1040,${windowHeight}`,
+      `--screenshot=${tmpPng}`,
+      pathToFileURL(htmlPath).href,
+    ], { stdio: "ignore", windowsHide: true });
+
+    let settled = false;
+    let pngReadyAt = 0;
+    const startedAt = Date.now();
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      if (err) rejectRun(err);
+      else resolveRun();
+    };
+
+    proc.on("error", (err) => finish(err));
+    proc.on("exit", () => {
+      if (isCompletePng(tmpPng)) finish();
+      else finish(new Error(`Headless browser exited before writing valid PNG ${tmpPng}`));
+    });
+
+    const timer = setInterval(() => {
+      if (isCompletePng(tmpPng)) {
+        if (pngReadyAt === 0) pngReadyAt = Date.now();
+        if (Date.now() - pngReadyAt >= 200) {
+          killBrowserTree(proc);
+          finish();
+        }
+        return;
+      }
+      if (Date.now() - startedAt > 45000) {
+        killBrowserTree(proc);
+        finish(new Error(`Timed out after 45s waiting for headless screenshot ${outPng}`));
+      }
+    }, 80);
+  });
+
+  rmSync(outPng, { force: true });
+  renameSync(tmpPng, outPng);
+} finally {
+  rmSync(tmpPng, { force: true });
+  rmSync(htmlPath, { force: true });
+  try {
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
+  } catch {
+    // Ignore transient Windows file-handle release race on temp profile cleanup
+  }
+}
+console.log(`contact sheet: ${outPng} (rows=${rows.length}, scale=${scale}, phase check move amount=${phaseAt(0.33).amount.toFixed(3)})`);
