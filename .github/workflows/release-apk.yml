@@ -7,7 +7,7 @@ on:
         description: "Release notes (Thai) for latest.json and GitHub Release"
         required: false
         type: string
-        default: "ยกเครื่องภาพสาธิตท่า SVG ให้เป็นสรีระกล้ามเนื้อสมจริงพร้อมแสงเงาและโหมดมืด แก้สีตัวอักษรโหมดมืด กราฟสปลิตแท็บวิ่ง แถบ 5 แท็บ การสลับนำจังหวะตอนหยุด และฟอนต์ Noto Sans Thai ครบทุกหน้า"
+        default: "ปรับภาพสาธิตท่า SVG ทั้ง 14 ท่าให้สมจริงตามหลักชีวกลศาสตร์และดูเข้าใจทันที เพิ่มเส้นช่วยจัดระเบียบท่า มุมข้อต่อ 90° เงาเทียบท่าเริ่มต้น ไฮไลต์มัดกล้ามเนื้อเป้าหมาย ปรับรูปทรงเท้า/รองเท้าและมุมมองแขนตามบริบทท่าทั้งโหมดสว่างและโหมดมืด"
       upload_r2:
         description: "Upload APK + latest.json to Cloudflare R2 (requires CLOUDFLARE_API_TOKEN secret)"
         required: false
@@ -103,7 +103,7 @@ jobs:
 
       - name: Prepare APK and latest.json manifest
         env:
-          RELEASE_NOTES: ${{ inputs.notes || 'ยกเครื่องภาพสาธิตท่า SVG ให้เป็นสรีระกล้ามเนื้อสมจริงพร้อมแสงเงาและโหมดมืด แก้สีตัวอักษรโหมดมืด กราฟสปลิตแท็บวิ่ง แถบ 5 แท็บ การสลับนำจังหวะตอนหยุด และฟอนต์ Noto Sans Thai ครบทุกหน้า' }}
+          RELEASE_NOTES: ${{ inputs.notes || 'ปรับภาพสาธิตท่า SVG ทั้ง 14 ท่าให้สมจริงตามหลักชีวกลศาสตร์และดูเข้าใจทันที เพิ่มเส้นช่วยจัดระเบียบท่า มุมข้อต่อ 90° เงาเทียบท่าเริ่มต้น ไฮไลต์มัดกล้ามเนื้อเป้าหมาย ปรับรูปทรงเท้า/รองเท้าและมุมมองแขนตามบริบทท่าทั้งโหมดสว่างและโหมดมืด' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           UPLOAD_R2: ${{ inputs.upload_r2 }}
@@ -142,7 +142,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: ${{ inputs.notes || 'ยกเครื่องภาพสาธิตท่า SVG ให้เป็นสรีระกล้ามเนื้อสมจริงพร้อมแสงเงาและโหมดมืด แก้สีตัวอักษรโหมดมืด กราฟสปลิตแท็บวิ่ง แถบ 5 แท็บ การสลับนำจังหวะตอนหยุด และฟอนต์ Noto Sans Thai ครบทุกหน้า' }}
+          RELEASE_NOTES: ${{ inputs.notes || 'ปรับภาพสาธิตท่า SVG ทั้ง 14 ท่าให้สมจริงตามหลักชีวกลศาสตร์และดูเข้าใจทันที เพิ่มเส้นช่วยจัดระเบียบท่า มุมข้อต่อ 90° เงาเทียบท่าเริ่มต้น ไฮไลต์มัดกล้ามเนื้อเป้าหมาย ปรับรูปทรงเท้า/รองเท้าและมุมมองแขนตามบริบทท่าทั้งโหมดสว่างและโหมดมืด' }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
           TAG="v${VER}"
